@@ -218,7 +218,7 @@ Le eccezioni sono tutte runtime; il livello REST le traduce (la colonna "Traduzi
 
 ### Ricevute pagoPA
 
-`RicostruttoreRichiestaPagamento` ricostruisce `CtPaymentPA` e `CtPaymentPAV2` da `paSendRT`/`paSendRTV2` e dalla pendenza quando `rpt.xml_rpt` non è disponibile (per esempio pagamenti avviati dal Nodo). `JaxbUtils` e gli adapter del package servono a leggere e scrivere i tracciati.
+`RicostruttoreRichiestaPagamento` ricostruisce `CtPaymentPA` e `CtPaymentPAV2` da `paSendRT`/`paSendRTV2` e dalla pendenza quando `rpt.xml_rpt` non è disponibile (per esempio pagamenti avviati dal Nodo). `JaxbUtils` e gli adapter del package servono a leggere e scrivere i tracciati. Le date con ora (`xs:dateTime`) sono lette in ora `Europe/Rome`: un valore con offset (`Z` compreso) è convertito in quel fuso, un valore senza offset vi appartiene già; in scrittura il fuso non è indicato.
 
 ### Documenti di disegno
 

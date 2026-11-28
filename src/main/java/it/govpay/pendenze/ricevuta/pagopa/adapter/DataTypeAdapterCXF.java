@@ -5,12 +5,16 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.OffsetTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
 import java.time.temporal.ChronoField;
 
+import it.govpay.common.utils.DateTimePatterns;
+
 public final class DataTypeAdapterCXF {
 	private static final String PATTERN_OFFSET = ".*([+-]\\d{2}:\\d{2}|Z)$";
+	private static final ZoneId FUSO_DATE_LOCALI = ZoneId.of(DateTimePatterns.DEFAULT_TIME_ZONE);
 	private static final DateTimeFormatter LOCAL_DATE_TIME_FORMATTER;
 	static {
 		LOCAL_DATE_TIME_FORMATTER = new DateTimeFormatterBuilder()
@@ -68,6 +72,10 @@ public final class DataTypeAdapterCXF {
 		return value != null ? DateTimeFormatter.ISO_LOCAL_TIME.format(value) : null;
 	}
 
+	/**
+	 * Restituisce data e ora nel fuso {@value DateTimePatterns#DEFAULT_TIME_ZONE}: un valore con offset e'
+	 * convertito in quel fuso, un valore senza offset vi appartiene gia'.
+	 */
 	public static LocalDateTime parseLocalDateTime(String value) {
 		if (value == null || value.isEmpty()) {
 			return null;
@@ -77,7 +85,7 @@ public final class DataTypeAdapterCXF {
 		if (value.matches(PATTERN_OFFSET)) {
 			// La stringa contiene offset: uso ISO_OFFSET_DATE_TIME
 			OffsetDateTime odt = OffsetDateTime.parse(value, DateTimeFormatter.ISO_OFFSET_DATE_TIME);
-			return odt.toLocalDateTime();
+			return odt.atZoneSameInstant(FUSO_DATE_LOCALI).toLocalDateTime();
 		} else {
 			// La stringa non contiene offset: uso ISO_LOCAL_DATE_TIME
 			return LocalDateTime.parse(value, DateTimeFormatter.ISO_LOCAL_DATE_TIME);
