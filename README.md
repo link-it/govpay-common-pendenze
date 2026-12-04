@@ -204,6 +204,8 @@ Le eccezioni sono tutte runtime; il livello REST le traduce (la colonna "Traduzi
 | `RicercaNonUnivocaException` | Una ricerca che deve restituire al più una riga ne trova più di una | 409 |
 | `CausaleNonLeggibileException` | `versamenti.causale_versamento` in un formato storico non decodificabile | 500 (dato non leggibile) |
 
+Le eccezioni che implementano `ConCasoRifiuto` (`ValidazioneNonSuperataException`, `TransizioneStatoNonAmmessaException`, `NumeroAvvisoNonValidoException`, `PrefissoIuvNonNumericoException`) possono identificare il caso del rifiuto con un valore di `CasoRifiuto`, così chi usa la libreria lo riconosce senza interpretare il testo del messaggio. `NumeroAvvisoNonValidoException` è una `IllegalArgumentException` e `PrefissoIuvNonNumericoException` una `IllegalStateException`.
+
 ### IUV e numero avviso
 
 `GeneratoreIuv` (`it.govpay.pendenze.spi`) genera IUV e numero avviso per le pendenze che ne sono prive, o ricava lo IUV da un numero avviso fornito dal chiamante. L'implementazione standard `GeneratoreIuvStandard` segue le regole pagoPA (aux digit, codice di segregazione, prefisso IUV del dominio con i segnaposto `%(a)`, `%(p)`, `%(t)`, `%(Y)`, `%(y)`) e prende i progressivi dalla tabella `id_messaggio_relativo` (protocollo `GovPay`), la stessa del core: `GeneratoreProgressivoIuv` riserva blocchi di 100 valori per chiave e li tiene in memoria, quindi un riavvio lascia buchi nella sequenza ma non duplicati. Un'applicazione può registrare un proprio bean `GeneratoreIuv`; senza alcun generatore `crea` rifiuta le pendenze senza IUV e numero avviso.

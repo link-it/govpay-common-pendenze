@@ -12,6 +12,7 @@ import it.govpay.pendenze.entity.PdDebitore;
 import it.govpay.pendenze.entity.Pendenza;
 import it.govpay.pendenze.entity.PosizioneDebitoria;
 import it.govpay.pendenze.entity.VocePendenza;
+import it.govpay.pendenze.exception.CasoRifiuto;
 import it.govpay.pendenze.exception.ValidazioneNonSuperataException;
 import it.govpay.pendenze.model.DettaglioContabile;
 import it.govpay.pendenze.model.TipoRiferimentoVocePendenza;
@@ -174,7 +175,7 @@ public final class ValidatorePosizioneDebitoria {
                 if (numeroAvviso != null && !numeriAvviso.add(numeroAvviso)) {
                     throw new ValidazioneNonSuperataException(
                             "piu' pendenze della stessa richiesta hanno lo stesso numeroAvviso ["
-                                    + numeroAvviso + "]");
+                                    + numeroAvviso + "]", CasoRifiuto.NUMERO_AVVISO_GIA_USATO);
                 }
             }
         }
@@ -235,7 +236,7 @@ public final class ValidatorePosizioneDebitoria {
         }
         if (!pendenza.isSendAbilitato()) {
             throw new ValidazioneNonSuperataException("'sendNav' della pendenza [" + pendenza.getIdPendenza()
-                    + "] e' ammesso solo con la notifica SEND abilitata");
+                    + "] e' ammesso solo con la notifica SEND abilitata", CasoRifiuto.NAV_SEND_SENZA_NOTIFICA);
         }
         if (!NAV_SEND.matcher(nav).matches()) {
             throw new ValidazioneNonSuperataException("'sendNav' della pendenza [" + pendenza.getIdPendenza()
@@ -243,7 +244,8 @@ public final class ValidatorePosizioneDebitoria {
         }
         if (nav.equals(pendenza.getNumeroAvviso())) {
             throw new ValidazioneNonSuperataException("'sendNav' della pendenza [" + pendenza.getIdPendenza()
-                    + "] non puo' coincidere con il numero avviso della pendenza stessa");
+                    + "] non puo' coincidere con il numero avviso della pendenza stessa",
+                    CasoRifiuto.NAV_SEND_UGUALE_A_NUMERO_AVVISO);
         }
     }
 
@@ -267,7 +269,7 @@ public final class ValidatorePosizioneDebitoria {
             if (!idVociViste.add(voce.getIdVocePendenza())) {
                 throw new ValidazioneNonSuperataException(
                         "la pendenza [" + pendenza.getIdPendenza() + "] ha piu' voci con lo stesso idVocePendenza ["
-                                + voce.getIdVocePendenza() + "]");
+                                + voce.getIdVocePendenza() + "]", CasoRifiuto.VOCE_DUPLICATA);
             }
             validaScalaImporto(BigDecimal.valueOf(voce.getImporto()), "la voce [" + voce.getIdVocePendenza() + "]");
             validaLimitiImporto(BigDecimal.valueOf(voce.getImporto()), "la voce [" + voce.getIdVocePendenza() + "]");
@@ -278,7 +280,7 @@ public final class ValidatorePosizioneDebitoria {
         if (sommaVoci.compareTo(BigDecimal.valueOf(pendenza.getImporto())) != 0) {
             throw new ValidazioneNonSuperataException(
                     "la pendenza [" + pendenza.getIdPendenza() + "] ha importo " + pendenza.getImporto()
-                            + " ma la somma delle voci e' " + sommaVoci);
+                            + " ma la somma delle voci e' " + sommaVoci, CasoRifiuto.IMPORTO_DIVERSO_DA_SOMMA_VOCI);
         }
     }
 

@@ -13,6 +13,7 @@ import it.govpay.pendenze.entity.PdDebitore;
 import it.govpay.pendenze.entity.Pendenza;
 import it.govpay.pendenze.entity.PosizioneDebitoria;
 import it.govpay.pendenze.entity.VocePendenza;
+import it.govpay.pendenze.exception.CasoRifiuto;
 import it.govpay.pendenze.exception.ValidazioneNonSuperataException;
 import it.govpay.pendenze.model.StatoOpzionePagamento;
 import it.govpay.pendenze.model.StatoPendenza;
@@ -79,7 +80,8 @@ final class ApplicatoreComandi {
         e.setDataScadenza(dati.dataScadenza());
         dati.pendenze().forEach(v -> e.addPendenza(pendenza(v)));
         if (!dati.sendAbilitato() && dati.sendNav() != null) {
-            throw new ValidazioneNonSuperataException("'sendNav' e' ammesso solo con la notifica SEND abilitata");
+            throw new ValidazioneNonSuperataException("'sendNav' e' ammesso solo con la notifica SEND abilitata",
+                    CasoRifiuto.NAV_SEND_SENZA_NOTIFICA);
         }
         e.impostaNotificaSend(dati.sendAbilitato(), dati.sendNav());
         e.setStato(StatoOpzionePagamento.DISPONIBILE);

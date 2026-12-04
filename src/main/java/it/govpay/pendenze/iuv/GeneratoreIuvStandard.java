@@ -4,7 +4,11 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 
+import it.govpay.pendenze.exception.CasoRifiuto;
+import it.govpay.pendenze.exception.NumeroAvvisoNonValidoException;
+import it.govpay.pendenze.exception.PrefissoIuvNonNumericoException;
 import it.govpay.common.entity.ApplicazioneEntity;
 import it.govpay.common.entity.DominioEntity;
 import it.govpay.common.repository.ApplicazioneRepository;
@@ -53,6 +57,8 @@ public class GeneratoreIuvStandard implements GeneratoreIuv {
     private static final String CHIAVE_APPLICAZIONE = "a";
     private static final String CHIAVE_TIPO_PENDENZA = "p";
     private static final String CHIAVE_TIPO_PENDENZA_ALIAS = "t";
+    /** 18 cifre, la prima delle quali e' un AuxDigit previsto. */
+    private static final Pattern FORMATO_NUMERO_AVVISO = Pattern.compile("[0-3]\\d{17}");
 
     private final DominioRepository dominioRepository;
     private final ApplicazioneRepository applicazioneRepository;
@@ -81,9 +87,37 @@ public class GeneratoreIuvStandard implements GeneratoreIuv {
     @Override
     public IdentificativiPagamento convertiDaNumeroAvviso(Long idDominio, String numeroAvviso) {
         DominioEntity dominio = trovaDominio(idDominio);
-        String iuv = IuvUtils.convertiDaNumeroAvviso(
-                numeroAvviso, dominio.getAuxDigit(), dominio.getSegregationCode(), applicationCode(dominio));
-        return new IdentificativiPagamento(iuv, numeroAvviso);
+        try {
+            String iuv = IuvUtils.convertiDaNumeroAvviso(
+                    numeroAvviso, dominio.getAuxDigit(), dominio.getSegregationCode(), applicationCode(dominio));
+            return new IdentificativiPagamento(iuv, numeroAvviso);
+        } catch (IllegalArgumentException e) {
+            throw new NumeroAvvisoNonValidoException(e.getMessage(), casoNumeroAvviso(numeroAvviso, dominio), e);
+        }
+    }
+
+    /** Il caso per cui il numero avviso, gia' rifiutato, non e' valido; {@code null} se non identificato. */
+    private CasoRifiuto casoNumeroAvviso(String numeroAvviso, DominioEntity dominio) {
+        if (numeroAvviso == null || !FORMATO_NUMERO_AVVISO.matcher(numeroAvviso).matches()) {
+            return CasoRifiuto.NUMERO_AVVISO_FORMATO_NON_VALIDO;
+        }
+        int auxDigit = dominio.getAuxDigit();
+        if (Character.getNumericValue(numeroAvviso.charAt(0)) != auxDigit) {
+            return CasoRifiuto.NUMERO_AVVISO_AUX_DIGIT_NON_COERENTE;
+        }
+        String codice = numeroAvviso.substring(1, 3);
+        if (auxDigit == 0 && !corrisponde(codice, applicationCode(dominio))) {
+            return CasoRifiuto.NUMERO_AVVISO_APPLICATION_CODE_NON_VALIDO;
+        }
+        if (auxDigit == 3 && dominio.getSegregationCode() != null
+                && !corrisponde(codice, dominio.getSegregationCode())) {
+            return CasoRifiuto.NUMERO_AVVISO_SEGREGATION_CODE_NON_VALIDO;
+        }
+        return null;
+    }
+
+    private static boolean corrisponde(String codice, Integer atteso) {
+        return atteso != null && String.format("%02d", atteso).equals(codice);
     }
 
     private DominioEntity trovaDominio(Long idDominio) {
@@ -128,9 +162,10 @@ public class GeneratoreIuvStandard implements GeneratoreIuv {
         try {
             Long.parseLong(prefixRisolto);
         } catch (NumberFormatException e) {
-            throw new IllegalStateException(
+            throw new PrefissoIuvNonNumericoException(
                     "il prefisso IUV del dominio [" + prefixConfigurato + "], risolto in [" + prefixRisolto
-                            + "], non e' numerico");
+                            + "], non e' numerico",
+                    CasoRifiuto.PREFISSO_IUV_NON_NUMERICO);
         }
     }
 
