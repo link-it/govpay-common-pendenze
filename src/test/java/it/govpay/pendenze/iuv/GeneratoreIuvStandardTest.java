@@ -1,5 +1,7 @@
 package it.govpay.pendenze.iuv;
 
+import static it.govpay.pendenze.CasiRifiuto.caso;
+import static it.govpay.pendenze.CasiRifiuto.nessunCaso;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -27,6 +29,7 @@ import it.govpay.common.entity.IntermediarioEntity;
 import it.govpay.common.entity.StazioneEntity;
 import it.govpay.common.persistence.config.DatabaseTimezoneAutoConfiguration;
 import it.govpay.pendenze.config.PendenzeAutoConfiguration;
+import it.govpay.pendenze.exception.CasoRifiuto;
 import it.govpay.pendenze.spi.IdentificativiPagamento;
 
 /**
@@ -197,6 +200,63 @@ class GeneratoreIuvStandardTest {
         assertThat(tipo42Prima.iuv()).startsWith("42" + "0".repeat(12) + "1");
         assertThat(tipo43Prima.iuv()).startsWith("43" + "0".repeat(12) + "1");
         assertThat(tipo42Seconda.iuv()).startsWith("42" + "0".repeat(12) + "2");
+    }
+
+    @Test
+    @DisplayName("converti identifica il motivo per cui un numero avviso non e' valido")
+    void convertiIdentificaIlCasoDelNumeroAvvisoNonValido() {
+        DominioEntity auxDigit1 = dominioAuxDigit1("ENTE-NAV-1");
+        em.persistAndFlush(auxDigit1);
+        DominioEntity auxDigit3 = dominioAuxDigit1("ENTE-NAV-3");
+        auxDigit3.setAuxDigit(3);
+        auxDigit3.setSegregationCode(12);
+        em.persistAndFlush(auxDigit3);
+
+        rifiutato(auxDigit1, "123", CasoRifiuto.NUMERO_AVVISO_FORMATO_NON_VALIDO);
+        rifiutato(auxDigit1, "10000000000000000A", CasoRifiuto.NUMERO_AVVISO_FORMATO_NON_VALIDO);
+        rifiutato(auxDigit1, "900000000000000000", CasoRifiuto.NUMERO_AVVISO_FORMATO_NON_VALIDO);
+        rifiutato(auxDigit1, "200000000000000000", CasoRifiuto.NUMERO_AVVISO_AUX_DIGIT_NON_COERENTE);
+        rifiutato(auxDigit3, "399000000000000000", CasoRifiuto.NUMERO_AVVISO_SEGREGATION_CODE_NON_VALIDO);
+    }
+
+    @Test
+    @DisplayName("converti identifica un application code diverso da quello della stazione")
+    void convertiIdentificaLApplicationCodeNonValido() {
+        IntermediarioEntity intermediario = IntermediarioEntity.builder()
+                .codIntermediario("INT-9").codConnettorePdd("INT-9_PDD").denominazione("Intermediario 9")
+                .principal("INT-9").principalOriginale("INT-9").abilitato(true).build();
+        em.persistAndFlush(intermediario);
+        StazioneEntity stazione = StazioneEntity.builder()
+                .codStazione("STAZ-9").password("pwd-test").versione("V2").abilitato(true).applicationCode(7)
+                .intermediario(intermediario).build();
+        em.persistAndFlush(stazione);
+        DominioEntity dominio = dominioAuxDigit1("ENTE-NAV-0");
+        dominio.setAuxDigit(0);
+        dominio.setStazione(stazione);
+        em.persistAndFlush(dominio);
+
+        rifiutato(dominio, "099000000000000000", CasoRifiuto.NUMERO_AVVISO_APPLICATION_CODE_NON_VALIDO);
+        assertThatThrownBy(() -> generatore.convertiDaNumeroAvviso(dominio.getId(), "007000000000000000"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .satisfies(nessunCaso());
+    }
+
+    @Test
+    @DisplayName("genera identifica un prefisso di dominio non numerico")
+    void generaIdentificaIlPrefissoNonNumerico() {
+        DominioEntity dominio = dominioAuxDigit1("ENTE-PREFISSO-LETTERE");
+        dominio.setIuvPrefix("AB");
+        em.persistAndFlush(dominio);
+
+        assertThatThrownBy(() -> generatore.genera(dominio.getId(), "A2A-1", "pend-1", null))
+                .isInstanceOf(IllegalStateException.class)
+                .satisfies(caso(CasoRifiuto.PREFISSO_IUV_NON_NUMERICO));
+    }
+
+    private void rifiutato(DominioEntity dominio, String numeroAvviso, CasoRifiuto atteso) {
+        assertThatThrownBy(() -> generatore.convertiDaNumeroAvviso(dominio.getId(), numeroAvviso))
+                .isInstanceOf(IllegalArgumentException.class)
+                .satisfies(caso(atteso));
     }
 
     private DominioEntity dominioAuxDigit1(String codDominio) {

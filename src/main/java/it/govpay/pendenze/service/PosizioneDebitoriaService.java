@@ -53,6 +53,8 @@ import it.govpay.pendenze.entity.Pendenza;
 import it.govpay.pendenze.entity.PosizioneDebitoria;
 import it.govpay.pendenze.entity.PdDebitore;
 import it.govpay.pendenze.entity.VocePendenza;
+import it.govpay.pendenze.exception.CasoRifiuto;
+import it.govpay.pendenze.exception.ConCasoRifiuto;
 import it.govpay.pendenze.exception.ModificaConcorrenteException;
 import it.govpay.pendenze.exception.RisorsaGiaEsistenteException;
 import it.govpay.pendenze.exception.RisorsaNonTrovataException;
@@ -436,7 +438,7 @@ public class PosizioneDebitoriaService {
             throw new ValidazioneNonSuperataException(
                     "la pendenza [" + idPendenza + "] ha numeroAvviso [" + numeroAvviso
                             + "] gia' usato da un'altra pendenza dello stesso dominio ["
-                            + esistenti.get(0).getIdPendenza() + "]");
+                            + esistenti.get(0).getIdPendenza() + "]", CasoRifiuto.NUMERO_AVVISO_GIA_USATO);
         }
     }
 
@@ -481,8 +483,11 @@ public class PosizioneDebitoriaService {
         } catch (IllegalArgumentException e) {
             // numeroAvviso indicato dal chiamante e non valido per il dominio (check digit,
             // AuxDigit, ...): un errore del chiamante, non un errore interno.
-            throw new ValidazioneNonSuperataException("numeroAvviso della pendenza ["
-                    + pendenza.getIdPendenza() + "] non valido: " + e.getMessage());
+            String messaggio = "numeroAvviso della pendenza [" + pendenza.getIdPendenza() + "] non valido: "
+                    + e.getMessage();
+            throw new ValidazioneNonSuperataException(messaggio, e instanceof ConCasoRifiuto conCaso
+                    ? conCaso.casoRifiuto().orElse(null)
+                    : null);
         }
     }
 
@@ -1312,7 +1317,7 @@ public class PosizioneDebitoriaService {
 
         for (OpzionePagamento altra : opzione.getPosizioneDebitoria().getOpzioniPagamento()) {
             if (!altra.getId().equals(opzione.getId()) && altra.getStato() == StatoOpzionePagamento.DISPONIBILE) {
-                verificaNessunaPendenzaEseguita(altra, altra.getIdOpzionePagamento(), "annullata");
+                verificaNessunaPendenzaEseguita(altra, altra.getIdOpzionePagamento(), "annullata", null);
                 altra.setStato(StatoOpzionePagamento.ANNULLATA);
                 altra.setDataUltimoAggiornamento(adesso);
                 marcaModificaAca(altra, adesso);
@@ -1368,13 +1373,14 @@ public class PosizioneDebitoriaService {
         if (opzione.getStato() == StatoOpzionePagamento.ATTIVATA) {
             throw new TransizioneStatoNonAmmessaException(
                     "l'opzione di pagamento [" + idOpzionePagamento
-                            + "] e' ATTIVATA: corrisponde a un pagamento gia' eseguito, non puo' essere annullata");
+                            + "] e' ATTIVATA: corrisponde a un pagamento gia' eseguito, non puo' essere annullata",
+                    CasoRifiuto.STATO_NON_ANNULLABILE);
         }
         if (opzione.getStato() == StatoOpzionePagamento.ANNULLATA) {
             verificaTutteLePendenzeNelloStato(opzione, StatoPendenza.ANNULLATO, idOpzionePagamento, "annullata");
             return opzione;
         }
-        verificaNessunaPendenzaEseguita(opzione, idOpzionePagamento, "annullata");
+        verificaNessunaPendenzaEseguita(opzione, idOpzionePagamento, "annullata", CasoRifiuto.STATO_NON_ANNULLABILE);
         entityManager.lock(opzione.getPosizioneDebitoria(), LockModeType.OPTIMISTIC_FORCE_INCREMENT);
 
         OffsetDateTime adesso = OffsetDateTime.now(clock);
@@ -1439,7 +1445,7 @@ public class PosizioneDebitoriaService {
                     "ripristinata");
             return opzione;
         }
-        verificaNessunaPendenzaEseguita(opzione, idOpzionePagamento, "ripristinata");
+        verificaNessunaPendenzaEseguita(opzione, idOpzionePagamento, "ripristinata", null);
 
         OffsetDateTime adesso = OffsetDateTime.now(clock);
         opzione.setStato(StatoOpzionePagamento.DISPONIBILE);
@@ -1473,14 +1479,16 @@ public class PosizioneDebitoriaService {
      * altrimenti la cascata sulle pendenze la sovrascriverebbe silenziosamente.
      *
      * @param azione participio usato nel messaggio ("annullata"/"ripristinata")
+     * @param casoRifiuto caso identificato dall'eccezione, {@code null} se nessuno
      * @throws TransizioneStatoNonAmmessaException se almeno una pendenza e' eseguita
      */
-    private void verificaNessunaPendenzaEseguita(OpzionePagamento opzione, UUID idOpzionePagamento, String azione) {
+    private void verificaNessunaPendenzaEseguita(OpzionePagamento opzione, UUID idOpzionePagamento, String azione,
+            CasoRifiuto casoRifiuto) {
         boolean qualcunaEseguita = opzione.getPendenze().stream().anyMatch(PosizioneDebitoriaService::pendenzaEseguita);
         if (qualcunaEseguita) {
             throw new TransizioneStatoNonAmmessaException("l'opzione di pagamento [" + idOpzionePagamento
                     + "] ha almeno una pendenza in uno stato diverso da NON_ESEGUITO/ANNULLATO: non puo' essere "
-                    + azione + " senza sovrascrivere silenziosamente quel dato");
+                    + azione + " senza sovrascrivere silenziosamente quel dato", casoRifiuto);
         }
     }
 
@@ -1761,7 +1769,8 @@ public class PosizioneDebitoriaService {
         boolean abilitato = sendAbilitato.presente() ? sendAbilitato.valore() : opzione.isSendAbilitato();
         String nav = sendNav.presente() ? sendNav.valore() : opzione.getSendNav();
         if (!abilitato && sendNav.presente() && sendNav.valore() != null) {
-            throw new ValidazioneNonSuperataException("'sendNav' e' ammesso solo con la notifica SEND abilitata");
+            throw new ValidazioneNonSuperataException("'sendNav' e' ammesso solo con la notifica SEND abilitata",
+                    CasoRifiuto.NAV_SEND_SENZA_NOTIFICA);
         }
 
         Map<Pendenza, String> prima = new IdentityHashMap<>();
@@ -1994,7 +2003,7 @@ public class PosizioneDebitoriaService {
         }
         if (pendenza.getStato() != StatoPendenza.NON_ESEGUITO && pendenza.getStato() != StatoPendenza.ANNULLATO) {
             throw new TransizioneStatoNonAmmessaException("la pendenza [" + idPendenza + "] e' " + pendenza.getStato()
-                    + ": puo' essere aggiornata solo se NON_ESEGUITO o ANNULLATO");
+                    + ": puo' essere aggiornata solo se NON_ESEGUITO o ANNULLATO", CasoRifiuto.STATO_NON_AGGIORNABILE);
         }
         if (!Objects.equals(idPendenza, comando.idPendenza())) {
             throw new ValidazioneNonSuperataException("'idPendenza' nel body [" + comando.idPendenza()
@@ -2004,7 +2013,7 @@ public class PosizioneDebitoriaService {
         if (pendenza.getNumeroAvviso() != null && comando.numeroAvviso() != null
                 && !pendenza.getNumeroAvviso().equals(comando.numeroAvviso())) {
             throw new TransizioneStatoNonAmmessaException("'numeroAvviso' non puo' cambiare rispetto all'originale ["
-                    + pendenza.getNumeroAvviso() + "]");
+                    + pendenza.getNumeroAvviso() + "]", CasoRifiuto.NUMERO_AVVISO_MODIFICATO);
         }
         if (pendenza.getNumeroAvviso() == null && comando.numeroAvviso() != null) {
             verificaNumeroAvvisoNonDuplicato(posizione, idPendenza, comando.numeroAvviso());
@@ -2062,7 +2071,8 @@ public class PosizioneDebitoriaService {
         for (VocePendenza candidata : candidate) {
             if (!idVisti.add(candidata.getIdVocePendenza())) {
                 throw new ValidazioneNonSuperataException(
-                        "la voce [" + candidata.getIdVocePendenza() + "] e' presente piu' volte nella richiesta");
+                        "la voce [" + candidata.getIdVocePendenza() + "] e' presente piu' volte nella richiesta",
+                        CasoRifiuto.VOCE_DUPLICATA);
             }
         }
 
@@ -2104,7 +2114,10 @@ public class PosizioneDebitoriaService {
                     || !Objects.equals(esistente.getIdIbanAccredito(), candidata.getIdIbanAccredito())) {
                 throw new TransizioneStatoNonAmmessaException(
                         "la voce [" + candidata.getIdVocePendenza() + "] non puo' cambiare il riferimento "
-                                + "(tributo/IBAN di accredito) rispetto all'originale");
+                                + "(tributo/IBAN di accredito) rispetto all'originale",
+                        Objects.equals(esistente.getIdTributo(), candidata.getIdTributo())
+                                ? CasoRifiuto.IBAN_ACCREDITO_VOCE_MODIFICATO
+                                : CasoRifiuto.TRIBUTO_VOCE_MODIFICATO);
             }
             sovrascriviCampiVoce(esistente, candidata);
         }
@@ -2220,7 +2233,8 @@ public class PosizioneDebitoriaService {
                 if (scadenza != null && !pubblicazione.isBefore(scadenza)) {
                     throw new ValidazioneNonSuperataException("'dataPubblicazione' [" + pubblicazione
                             + "] deve essere antecedente alla scadenza [" + scadenza + "] della pendenza ["
-                            + pendenza.getIdPendenza() + "]");
+                            + pendenza.getIdPendenza() + "]",
+                            CasoRifiuto.DATA_PUBBLICAZIONE_NON_ANTECEDENTE_SCADENZA);
                 }
             }
         }
@@ -2241,11 +2255,13 @@ public class PosizioneDebitoriaService {
         }
         if (aggiornamento && (dataSalvata == null || !dataSalvata.isAfter(oggi))) {
             throw new ValidazioneNonSuperataException("'dataPubblicazione' [" + nuova
-                    + "] non puo' essere futura su una posizione gia' pubblicata");
+                    + "] non puo' essere futura su una posizione gia' pubblicata",
+                    CasoRifiuto.DATA_PUBBLICAZIONE_FUTURA_SU_PUBBLICATA);
         }
         if (nuova.isAfter(oggi.plusDays(giorniMassimiDataPubblicazione))) {
             throw new ValidazioneNonSuperataException("'dataPubblicazione' [" + nuova + "] supera di oltre "
-                    + giorniMassimiDataPubblicazione + " giorni la data corrente");
+                    + giorniMassimiDataPubblicazione + " giorni la data corrente",
+                    CasoRifiuto.DATA_PUBBLICAZIONE_OLTRE_LIMITE);
         }
     }
 

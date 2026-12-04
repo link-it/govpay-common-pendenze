@@ -1,5 +1,6 @@
 package it.govpay.pendenze.service;
 
+import it.govpay.pendenze.exception.CasoRifiuto;
 import it.govpay.pendenze.comando.AggiornamentoPendenza;
 import it.govpay.pendenze.comando.AggiornamentoPosizioneDebitoria;
 import it.govpay.pendenze.criteri.FiltriPendenze;
@@ -11,6 +12,8 @@ import it.govpay.pendenze.comando.DatiPosizioneDebitoria;
 import it.govpay.pendenze.comando.DatiOpzionePagamentoDebitore;
 import it.govpay.pendenze.comando.ModificaCampo;
 
+import static it.govpay.pendenze.CasiRifiuto.nessunCaso;
+import static it.govpay.pendenze.CasiRifiuto.caso;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -368,7 +371,8 @@ class PosizioneDebitoriaServiceTest {
 
         assertThatThrownBy(() -> service.crea(modificato))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("sendNav");
+                .hasMessageContaining("sendNav")
+                .satisfies(caso(CasoRifiuto.NAV_SEND_SENZA_NOTIFICA));
     }
 
     @Test
@@ -378,14 +382,16 @@ class PosizioneDebitoriaServiceTest {
         corto.getOpzioniPagamento().get(0).impostaNotificaSend(true, "12345");
         assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(corto)))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("18 cifre");
+                .hasMessageContaining("18 cifre")
+                .satisfies(nessunCaso());
 
         PosizioneDebitoria uguale = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
         String proprioNav = uguale.getOpzioniPagamento().get(0).getPendenze().get(0).getNumeroAvviso();
         uguale.getOpzioniPagamento().get(0).impostaNotificaSend(true, proprioNav);
         assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(uguale)))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("numero avviso");
+                .hasMessageContaining("numero avviso")
+                .satisfies(caso(CasoRifiuto.NAV_SEND_UGUALE_A_NUMERO_AVVISO));
     }
 
     // ── Opzioni di pagamento per debitore ────────────────────────────────────
@@ -779,7 +785,8 @@ class PosizioneDebitoriaServiceTest {
 
         assertThatThrownBy(() -> service.aggiornaPendenza(a2a, "pendenza-2", comando))
                 .isInstanceOf(TransizioneStatoNonAmmessaException.class)
-                .hasMessageContaining("debitore rimosso");
+                .hasMessageContaining("debitore rimosso")
+                .satisfies(nessunCaso());
     }
 
     @Test
@@ -843,7 +850,8 @@ class PosizioneDebitoriaServiceTest {
         service.registraEsitoPendenza(codApplicazioneDi(salvata), "pendenza-1", StatoPendenza.ESEGUITO);
 
         assertThatThrownBy(() -> service.annulla(codApplicazioneDi(salvata), service.idPosizioneDebitoriaPubblica(salvata), id))
-                .isInstanceOf(TransizioneStatoNonAmmessaException.class);
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .satisfies(caso(CasoRifiuto.STATO_NON_ANNULLABILE));
     }
 
     @Test
@@ -911,7 +919,8 @@ class PosizioneDebitoriaServiceTest {
 
         assertThatThrownBy(() -> service.annulla(codApplicazioneDi(posizione),
                 service.idPosizioneDebitoriaPubblica(posizione), id))
-                .isInstanceOf(TransizioneStatoNonAmmessaException.class);
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .satisfies(caso(CasoRifiuto.STATO_NON_ANNULLABILE));
     }
 
     @Test
@@ -1043,7 +1052,8 @@ class PosizioneDebitoriaServiceTest {
         pendenza.setStato(StatoPendenza.ESEGUITO);
 
         assertThatThrownBy(() -> service.annulla(codApplicazioneDi(posizione), service.idPosizioneDebitoriaPubblica(posizione),
-                id)).isInstanceOf(TransizioneStatoNonAmmessaException.class);
+                id)).isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .satisfies(caso(CasoRifiuto.STATO_NON_ANNULLABILE));
         assertThat(pendenza.getStato()).isEqualTo(StatoPendenza.ESEGUITO);
     }
 
@@ -1101,7 +1111,8 @@ class PosizioneDebitoriaServiceTest {
         pendenza.setStato(StatoPendenza.ESEGUITO);
 
         assertThatThrownBy(() -> service.ripristina(idA2A, idPos, id))
-                .isInstanceOf(TransizioneStatoNonAmmessaException.class);
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .satisfies(nessunCaso());
         assertThat(pendenza.getStato()).isEqualTo(StatoPendenza.ESEGUITO);
     }
 
@@ -1534,7 +1545,8 @@ class PosizioneDebitoriaServiceTest {
 
         assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(posizione)))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("7 giorni");
+                .hasMessageContaining("7 giorni")
+                .satisfies(caso(CasoRifiuto.DATA_PUBBLICAZIONE_OLTRE_LIMITE));
     }
 
     @Test
@@ -1560,7 +1572,8 @@ class PosizioneDebitoriaServiceTest {
 
         assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(posizione)))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("antecedente alla scadenza");
+                .hasMessageContaining("antecedente alla scadenza")
+                .satisfies(caso(CasoRifiuto.DATA_PUBBLICAZIONE_NON_ANTECEDENTE_SCADENZA));
     }
 
     @Test
@@ -1678,7 +1691,8 @@ class PosizioneDebitoriaServiceTest {
                 service.idPosizioneDebitoriaPubblica(salvata), new AggiornamentoPosizioneDebitoria(
                         ModificaCampo.invariato(), ModificaCampo.imposta(LocalDate.now().plusDays(2)))))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("gia' pubblicata");
+                .hasMessageContaining("gia' pubblicata")
+                .satisfies(caso(CasoRifiuto.DATA_PUBBLICAZIONE_FUTURA_SU_PUBBLICATA));
     }
 
     @Test
@@ -1920,7 +1934,8 @@ class PosizioneDebitoriaServiceTest {
                     return opzione;
                 }).get())))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("numeroAvviso");
+                .hasMessageContaining("numeroAvviso")
+                .satisfies(caso(CasoRifiuto.NUMERO_AVVISO_GIA_USATO));
     }
 
     @Test
@@ -2480,7 +2495,8 @@ class PosizioneDebitoriaServiceTest {
 
         assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(seconda)))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("300000000000000042");
+                .hasMessageContaining("300000000000000042")
+                .satisfies(caso(CasoRifiuto.NUMERO_AVVISO_GIA_USATO));
     }
 
     @Test
@@ -2813,7 +2829,8 @@ class PosizioneDebitoriaServiceTest {
         assertThatThrownBy(() -> aggiornaPendenzaDaDati(codApplicazioneDi(posizione), "pendenza-1",
                 p -> p.getVoci().get(0).setIdTributo(99L)))
                 .isInstanceOf(TransizioneStatoNonAmmessaException.class)
-                .hasMessageContaining("non puo' cambiare il riferimento");
+                .hasMessageContaining("non puo' cambiare il riferimento")
+                .satisfies(caso(CasoRifiuto.TRIBUTO_VOCE_MODIFICATO));
     }
 
     /**
@@ -2835,7 +2852,8 @@ class PosizioneDebitoriaServiceTest {
                 p -> p.setNumeroAvviso("999999999999999999")))
                 .isInstanceOf(TransizioneStatoNonAmmessaException.class)
                 .hasMessageContaining("numeroAvviso")
-                .hasMessageContaining(numeroAvvisoOriginale);
+                .hasMessageContaining(numeroAvvisoOriginale)
+                .satisfies(caso(CasoRifiuto.NUMERO_AVVISO_MODIFICATO));
     }
 
     @Test
@@ -2871,7 +2889,8 @@ class PosizioneDebitoriaServiceTest {
         assertThatThrownBy(() -> aggiornaPendenzaDaDati(codApplicazioneDi(creata), pendenzaSenzaNav.getIdPendenza(),
                 p -> p.setNumeroAvviso(numeroAvvisoEsistente)))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining(numeroAvvisoEsistente);
+                .hasMessageContaining(numeroAvvisoEsistente)
+                .satisfies(caso(CasoRifiuto.NUMERO_AVVISO_GIA_USATO));
     }
 
     /**
@@ -3137,6 +3156,54 @@ class PosizioneDebitoriaServiceTest {
         assertThat(aggiornata.getOpzionePagamento().getStato()).isEqualTo(StatoOpzionePagamento.ANNULLATA);
         assertThat(aggiornata.getVoci().get(0).getId()).isEqualTo(idVoce);
         assertThat(aggiornata.getVoci().get(0).getDescrizione()).isEqualTo("aggiornata");
+    }
+
+    @Test
+    @DisplayName("aggiornaPendenza identifica il cambio di IBAN di accredito di una voce esistente")
+    void aggiornaPendenzaIdentificaIlCambioIbanDiAccredito() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA)));
+        em.flush();
+        em.clear();
+
+        assertThatThrownBy(() -> aggiornaPendenzaDaDati(codApplicazioneDi(posizione), "pendenza-1",
+                p -> p.getVoci().get(0).setIdIbanAccredito(99L)))
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .satisfies(caso(CasoRifiuto.IBAN_ACCREDITO_VOCE_MODIFICATO));
+    }
+
+    @Test
+    @DisplayName("aggiornaPendenza identifica una voce ripetuta nella richiesta")
+    void aggiornaPendenzaIdentificaLaVoceRipetuta() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA)));
+        em.flush();
+        em.clear();
+
+        assertThatThrownBy(() -> aggiornaPendenzaDaDati(codApplicazioneDi(posizione), "pendenza-1",
+                p -> p.addVocePendenza(ApplicatoreComandi.pendenza(DatiPendenza.da(p)).getVoci().get(0))))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .satisfies(caso(CasoRifiuto.VOCE_DUPLICATA));
+    }
+
+    @Test
+    @DisplayName("aggiornaPendenza identifica uno stato che non consente l'aggiornamento")
+    void aggiornaPendenzaIdentificaLoStatoNonAggiornabile() {
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA)));
+        service.registraEsitoPendenza(codApplicazioneDi(salvata), "pendenza-1", StatoPendenza.ESEGUITO);
+
+        assertThatThrownBy(() -> aggiornaPendenzaDaDati(codApplicazioneDi(salvata), "pendenza-1", p -> { }))
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .satisfies(caso(CasoRifiuto.STATO_NON_AGGIORNABILE));
+    }
+
+    @Test
+    @DisplayName("aggiornaNotificaSend identifica un sendNav senza la notifica SEND abilitata")
+    void aggiornaNotificaSendIdentificaIlNavSenzaNotifica() {
+        PosizioneDebitoria salvata = pianoConQuotaSend();
+
+        assertThatThrownBy(() -> aggiornaNotificaSend(salvata, ModificaCampo.imposta(false),
+                ModificaCampo.imposta(NAV_SEND_ESTERNO)))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .satisfies(caso(CasoRifiuto.NAV_SEND_SENZA_NOTIFICA));
     }
 
     private static java.util.List<DatiOpzionePagamentoDebitore> perMario(OpzionePagamento opzione) {

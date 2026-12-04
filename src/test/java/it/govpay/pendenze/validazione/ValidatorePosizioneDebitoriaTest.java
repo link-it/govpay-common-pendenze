@@ -1,5 +1,7 @@
 package it.govpay.pendenze.validazione;
 
+import static it.govpay.pendenze.CasiRifiuto.nessunCaso;
+import static it.govpay.pendenze.CasiRifiuto.caso;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -11,6 +13,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import it.govpay.common.entity.TipoContabilita;
+import it.govpay.pendenze.exception.CasoRifiuto;
 import it.govpay.pendenze.entity.OpzionePagamento;
 import it.govpay.pendenze.entity.Pendenza;
 import it.govpay.pendenze.entity.PosizioneDebitoria;
@@ -101,7 +104,8 @@ class ValidatorePosizioneDebitoriaTest {
 
         assertThatThrownBy(() -> ValidatorePosizioneDebitoria.valida(posizione))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("almeno un debitore");
+                .hasMessageContaining("almeno un debitore")
+                .satisfies(nessunCaso());
     }
 
     @Test
@@ -226,7 +230,8 @@ class ValidatorePosizioneDebitoriaTest {
 
         assertThatThrownBy(() -> ValidatorePosizioneDebitoria.valida(posizione))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("stesso idVocePendenza");
+                .hasMessageContaining("stesso idVocePendenza")
+                .satisfies(caso(CasoRifiuto.VOCE_DUPLICATA));
     }
 
     @Test
@@ -263,7 +268,8 @@ class ValidatorePosizioneDebitoriaTest {
 
         assertThatThrownBy(() -> ValidatorePosizioneDebitoria.valida(posizione))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("somma delle voci");
+                .hasMessageContaining("somma delle voci")
+                .satisfies(caso(CasoRifiuto.IMPORTO_DIVERSO_DA_SOMMA_VOCI));
     }
 
     @Test
@@ -404,7 +410,8 @@ class ValidatorePosizioneDebitoriaTest {
 
         assertThatThrownBy(() -> ValidatorePosizioneDebitoria.valida(posizione))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("stesso numeroAvviso");
+                .hasMessageContaining("stesso numeroAvviso")
+                .satisfies(caso(CasoRifiuto.NUMERO_AVVISO_GIA_USATO));
     }
 
     @Test
