@@ -164,6 +164,9 @@ Se la scansione non include `it.govpay.pendenze.iuv`, `GeneratoreIuvAutoConfigur
 | `trovaPerId`, `trovaPerIdentificativo`, `trovaPendenzaPerIdentificativo` | Lettura per chiave interna o per identificativo pubblico (`idA2A` + `idPosizioneDebitoria` o `idPendenza`) |
 | `cercaPerDebitore*`, `cercaPendenze*`, `cercaPendenzeFiltrate*` | Ricerche con o senza conteggio e a cursore |
 | `idPosizioneDebitoriaPubblica` | Identificativo pubblico (IUPD) di una posizione |
+| `bloccaPosizione`, `bloccaPosizioneDellaPendenza` | Blocco di una posizione fino al termine della transazione del chiamante |
+
+Ogni scrittura su una posizione esistente blocca per prima la riga della posizione, così le scritture concorrenti sulla stessa posizione si accodano. Un'applicazione che legge pendenze o posizione nella stessa transazione prima di chiamare il servizio deve chiamare il blocco **prima di quella lettura**: il blocco non aggiorna le entità già caricate. Se il blocco non si ottiene entro l'attesa massima il servizio solleva `ModificaConcorrenteException` e la transazione va annullata.
 
 `RicevutaRendicontazioneService` (sola lettura) restituisce ricevute (`cercaRicevute*`, `trovaRicevuta`), XML della richiesta di pagamento (`trovaXmlRichiestaPagamento`), rendicontazioni (`cercaRendicontazioni*`) e RPT filtrate (`cercaRptFiltrate*`).
 
@@ -257,6 +260,7 @@ La libreria non ha un proprio `application.properties`: le proprietà si imposta
 | Proprietà | Variabile d'ambiente | Default | Descrizione |
 |-----------|----------------------|---------|-------------|
 | `govpay.pendenze.giorni-massimi-data-pubblicazione` | `GOVPAY_PENDENZE_GIORNIMASSIMIDATAPUBBLICAZIONE` | `7` | Giorni massimi tra oggi e una data di pubblicazione futura |
+| `govpay.pendenze.attesa-massima-blocco` | `GOVPAY_PENDENZE_ATTESAMASSIMABLOCCO` | `5s` | Attesa massima del blocco su una posizione debitoria occupata da un'altra transazione |
 
 Proprietà dell'applicazione che influenzano la libreria:
 

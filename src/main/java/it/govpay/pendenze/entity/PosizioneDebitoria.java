@@ -82,7 +82,7 @@ public class PosizioneDebitoria {
      * delle modifiche dell'altro — una nuova opzione DISPONIBILE puo' essere aggiunta subito
      * dopo che un'altra e' stata ATTIVATA (pagamento gia' eseguito), senza che l'aggiunta veda
      * quell'attivazione. {@code attiva}/{@code annulla} forzano esplicitamente l'incremento
-     * con {@code entityManager.lock(posizione, LockModeType.OPTIMISTIC_FORCE_INCREMENT)}, per
+     * con {@code entityManager.lock(posizione, LockModeType.PESSIMISTIC_FORCE_INCREMENT)}, per
      * non dipendere implicitamente dal fatto che
      * tocchino anche {@code dataUltimaModificaAca} — un accoppiamento fragile fra la
      * marcatura ACA e il controllo di concorrenza, vedi il loro Javadoc;
