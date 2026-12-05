@@ -3,6 +3,7 @@ package it.govpay.pendenze.repository;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -127,4 +128,25 @@ public interface PosizioneDebitoriaRepository extends JpaRepository<PosizioneDeb
      */
     @Query("select p from PosizioneDebitoria p left join fetch p.pdDebitori d left join fetch d.debitore where p = :posizione")
     PosizioneDebitoria caricaDebitori(@Param("posizione") PosizioneDebitoria posizione);
+
+    /** Chiave interna della posizione con questa chiave logica, senza caricare l'aggregato. */
+    @Query("select p.id from PosizioneDebitoria p where p.idApplicazione = :idApplicazione "
+            + "and p.idDominio = :idDominio and p.codDocumento = :codDocumento")
+    Optional<Long> findIdByChiave(@Param("idApplicazione") Long idApplicazione, @Param("idDominio") Long idDominio,
+            @Param("codDocumento") String codDocumento);
+
+    /** Chiave interna della posizione di una pendenza, senza caricare l'aggregato. */
+    @Query("select v.opzionePagamento.pdDebitore.posizioneDebitoria.id from Pendenza v where v.id = :id")
+    Optional<Long> findIdByIdPendenzaInterno(@Param("id") Long id);
+
+    /** Come {@link #findIdByIdPendenzaInterno}, dall'identificativo della pendenza nel gestionale. */
+    @Query("select v.opzionePagamento.pdDebitore.posizioneDebitoria.id from Pendenza v "
+            + "where v.idApplicazione = :idApplicazione and v.idPendenza = :idPendenza")
+    Optional<Long> findIdByPendenza(@Param("idApplicazione") Long idApplicazione,
+            @Param("idPendenza") String idPendenza);
+
+    /** Chiave interna della posizione di un'opzione di pagamento, senza caricare l'aggregato. */
+    @Query("select o.pdDebitore.posizioneDebitoria.id from OpzionePagamento o "
+            + "where o.idOpzionePagamento = :idOpzionePagamento")
+    Optional<Long> findIdByOpzionePagamento(@Param("idOpzionePagamento") UUID idOpzionePagamento);
 }
