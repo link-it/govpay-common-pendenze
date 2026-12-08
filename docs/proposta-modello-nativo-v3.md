@@ -1249,6 +1249,13 @@ implementando il fix di sicurezza del §36, non con una discussione separata doc
 
 ## 28. Causale dei versamenti orfani: documento sintetizzato in migrazione, `descrizione` ampliata a 1024 (2026-10-20)
 
+> **Superato dalla 3.10 (link-it/govpay#929):** `versamenti.causale_versamento` contiene la
+> causale in chiaro, e la patch 3.10.0 del core converte il vecchio formato `01 ` + base64.
+> La libreria non codifica né decodifica più la causale: `CausaleVersamentoCodec` e
+> `CausaleNonLeggibileException` sono stati eliminati, e `05_documenti_orfani.sql` usa la
+> causale così com'è (o il codice della pendenza se manca), come la patch 3.11.0 del core.
+> Il testo che segue resta come storia delle decisioni.
+
 Il "punto 4" del wrapper v2 (`GET /pendenze/{idA2A}/{idPendenza}` su un'installazione migrata) richiedeva un documento anche per i versamenti v2 senza raggruppamento (`id_documento NULL`): v3 non ammette una `Pendenza` priva di `PosizioneDebitoria`. Decisioni prese, con motivazione:
 
 - **La causale (decodificata) diventa la `descrizione` del documento sintetizzato**, non un sentinel: verificato che `descrizione` e' un campo genuinamente funzionale in v3 (letto da `AvvisoPdfPayloadMapper`/`RicevutaPdfPayloadMapper` per la stampa, non solo per l'eco del wrapper v2) — scartare la causale o sostituirla con un placeholder avrebbe tolto un'informazione che arriva davvero a un debitore in stampa.
@@ -2600,6 +2607,13 @@ implementata solo nel wrapper v2 — la v3-nativa non la esponeva affatto. Estes
 mantenendo la distinzione concettuale: `causale` è testo per la singola pendenza (rata),
 `PosizioneDebitoria.descrizione` resta condiviso dall'intera posizione — due concetti distinti,
 non uno sostituisce l'altro.
+
+> **Superato dalla 3.10 (link-it/govpay#929):** `versamenti.causale_versamento` contiene la
+> causale in chiaro, e la patch 3.10.0 del core converte il vecchio formato `01 ` + base64.
+> La libreria non codifica né decodifica più la causale: `CausaleVersamentoCodec` e
+> `CausaleNonLeggibileException` sono stati eliminati, e `05_documenti_orfani.sql` usa la
+> causale così com'è (o il codice della pendenza se manca), come la patch 3.11.0 del core.
+> Il testo che segue resta come storia delle decisioni.
 
 **Spostamento di `CausaleVersamentoCodec`/`CausaleNonLeggibileException`**: vivevano nel
 wrapper (`it.govpay.pendenze.v2.pendenza`, govpay-pendenze-api) — non riutilizzabili dalla

@@ -1,15 +1,14 @@
 package it.govpay.pendenze.comando;
 
 import it.govpay.pendenze.entity.Pendenza;
-import it.govpay.pendenze.service.CausaleVersamentoCodec;
 import java.util.List;
 import java.time.OffsetDateTime;
 
 /**
  * Dati di ingresso a valore: nessuno stato, identita JPA o riferimento all'aggregato gestito.
  *
- * <p>{@code causale}, come in {@link DatiPendenza}, e' in chiaro — la codifica verso
- * {@code causale_versamento} e' compito di chi applica il comando. {@code null} sostituisce
+ * <p>{@code causale}, come in {@link DatiPendenza}, e' il testo in chiaro della colonna
+ * {@code causale_versamento}. {@code null} sostituisce
  * (azzera) la causale esistente, stessa semantica di sostituzione piena degli altri campi di
  * questo comando.</p>
  */
@@ -39,6 +38,6 @@ public record AggiornamentoPendenza(
                 e.getDataValidita(),
                 e.getDataScadenzaAvviso(),
                 e.getVoci().stream().map(DatiVocePendenza::da).toList(),
-                CausaleVersamentoCodec.decode(e.getCausaleVersamento()));
+                e.getCausaleVersamento());
     }
 }

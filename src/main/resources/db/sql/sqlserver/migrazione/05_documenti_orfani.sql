@@ -5,19 +5,11 @@
 -- Stesse motivazioni/precondizioni di postgresql/migrazione/05_documenti_orfani.sql
 -- (leggere quel file per il dettaglio) — qui solo la sintassi SQL Server.
 --
--- Decodifica base64: CONVERT(VARCHAR, varbinary) legge i byte decodificati
--- nella code page del database, non in UTF-8 — una COLLATE applicata DOPO
--- non li reinterpreta, risultato corrotto su qualunque lettera accentata
--- (es. "città" diventa "citt?" o peggio). I byte passano invece da un
--- documento XML che dichiara esplicitamente la codifica UTF-8: i metodi del
--- tipo XML la decodificano correttamente. TRY_CONVERT torna NULL se i byte
--- non sono UTF-8 valido (causale corrotta) invece di interrompere lo
--- script. Richiede SET QUOTED_IDENTIFIER ON (sotto), che sqlcmd non imposta
--- da solo.
+-- La causale e' in chiaro: dalla 3.10 il core la salva come testo e la patch
+-- 3.10.0 converte il vecchio formato "01 " + base64 (link-it/govpay#929). Se
+-- manca o e' vuota la descrizione e' il codice della pendenza, come nella
+-- patch 3.11.0 del core.
 -- ---------------------------------------------------------------------------
-
-SET QUOTED_IDENTIFIER ON;
-GO
 
 ALTER TABLE documenti ALTER COLUMN descrizione VARCHAR(1024) NOT NULL;
 
@@ -28,14 +20,7 @@ SELECT
     v.id_dominio,
     v.id_applicazione,
     'MIGR-' + CAST(v.id AS VARCHAR(20)),
-    COALESCE(
-        CAST(TRY_CONVERT(XML,
-            CONVERT(VARBINARY(MAX), '<?xml version="1.0" encoding="UTF-8"?><x><![CDATA[')
-            + CAST(N'' AS XML).value('xs:base64Binary(sql:column("b.b64"))', 'VARBINARY(MAX)')
-            + CONVERT(VARBINARY(MAX), ']]></x>')
-        ).value('(/x)[1]', 'NVARCHAR(1024)') AS VARCHAR(1024)),
-        ''
-    ),
+    COALESCE(NULLIF(v.causale_versamento, ''), v.cod_versamento_ente),
     -- Il documento e il suo unico versamento hanno lo stesso beneficiario e le
     -- stesse date: la UO si copia com'e' (l'id della UO EC resta l'id della UO EC).
     -- Le date ACA del documento restano NULL: non si ricavano dalle date dei
@@ -44,7 +29,6 @@ SELECT
     v.data_creazione,
     v.data_ora_ultimo_aggiornamento
 FROM versamenti v
-CROSS APPLY (SELECT SUBSTRING(v.causale_versamento, 3, 8000) AS b64) b
 WHERE v.id_documento IS NULL;
 
 UPDATE v

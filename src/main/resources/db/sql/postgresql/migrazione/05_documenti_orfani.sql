@@ -16,9 +16,12 @@
 -- breve, autoesplicativo, tracciabile alla riga di origine.
 --
 -- Dialetto: PostgreSQL — verificato (stessa base su cui girano i test di
--- govpay-common-pendenze/govpay-pendenze-api). La decodifica base64 riusa
--- esattamente l'espressione gia' in produzione in govpay-aca-batch
--- (sql/postgresql/create-db.sql, vista v_versamenti_gpd).
+-- govpay-common-pendenze/govpay-pendenze-api).
+--
+-- La causale e' in chiaro: dalla 3.10 il core la salva come testo e la patch
+-- 3.10.0 converte il vecchio formato "01 " + base64 (link-it/govpay#929). Se
+-- manca o e' vuota la descrizione e' il codice della pendenza, come nella
+-- patch 3.11.0 del core.
 --
 -- Precondizioni da verificare A MANO prima di eseguire questo script (nessun
 -- controllo automatico — questo script non si ferma da solo se non sono
@@ -28,21 +31,10 @@
 --    (riservato ai documenti sintetizzati qui sotto):
 --    SELECT cod_documento, id_applicazione, id_dominio FROM documenti
 --    WHERE cod_documento LIKE 'MIGR-%';
---
--- 2) Nessun versamento orfano deve avere una causale codificata in un
---    formato diverso da "01" (CausaleSemplice): "02"/"03" (CausaleSpezzoni/
---    CausaleSpezzoniStrutturati) non sono mai prodotti da alcun path di
---    scrittura oggi attivo (compaiono solo dentro Versamento.decode() stesso,
---    su dati storici) e questo script non li decodifica:
---    SELECT id, causale_versamento FROM versamenti
---    WHERE id_documento IS NULL AND causale_versamento IS NOT NULL
---      AND substring(causale_versamento, 1, 2) <> '01';
---    Le eventuali righe trovate vanno risolte a mano (es. causale riportata
---    al formato "01") prima di procedere.
 -- ---------------------------------------------------------------------------
 
 -- Ampliata da 255 a 1024 (stessa lunghezza di causale_versamento): la
--- causale decodificata qui sotto non va troncata, e il cruscotto la vuole
+-- causale copiata qui sotto non va troncata, e il cruscotto la vuole
 -- intera, non tagliata a video.
 --
 -- Su un db del core, v_versamenti (gov_pay.sql) legge documenti.descrizione:
@@ -124,22 +116,6 @@ SELECT versamenti.id,
     documenti.descrizione AS doc_descrizione
     FROM versamenti LEFT JOIN documenti ON versamenti.id_documento = documenti.id;
 
--- Decodifica sicura: decode(...,'base64')/convert_from(...,'UTF8') lanciano
--- un'eccezione su un base64 o un UTF-8 non validi, interrompendo l'intero
--- script — un controllo di formato prima non basterebbe comunque a
--- escludere un base64 sintatticamente valido che decodifica a byte non
--- UTF-8. La funzione intercetta ENTRAMBI i casi e torna NULL (poi diventa
--- '' col COALESCE sotto, come per una causale assente); vive in pg_temp,
--- sparisce da sola a fine sessione.
-CREATE OR REPLACE FUNCTION pg_temp.gp_decodifica_causale(causale TEXT) RETURNS TEXT AS $$
-BEGIN
-    RETURN convert_from(decode(substring(causale, 3), 'base64'), 'UTF8');
-EXCEPTION
-    WHEN OTHERS THEN
-        RETURN NULL;
-END;
-$$ LANGUAGE plpgsql IMMUTABLE;
-
 WITH nuovi_documenti AS (
     INSERT INTO documenti (id, id_dominio, id_applicazione, cod_documento, descrizione,
                            id_unita_operativa, data_creazione, data_ultimo_aggiornamento)
@@ -148,7 +124,7 @@ WITH nuovi_documenti AS (
         v.id_dominio,
         v.id_applicazione,
         'MIGR-' || v.id,
-        COALESCE(pg_temp.gp_decodifica_causale(v.causale_versamento), ''),
+        COALESCE(NULLIF(v.causale_versamento, ''), v.cod_versamento_ente),
         -- Il documento e il suo unico versamento hanno lo stesso beneficiario e le
         -- stesse date: la UO si copia com'e' (l'id della UO EC resta l'id della UO EC).
         -- Le date ACA del documento restano NULL: non si ricavano dalle date dei
@@ -165,5 +141,3 @@ SET id_documento = nd.id
 FROM nuovi_documenti nd
 WHERE v.id_documento IS NULL
   AND nd.cod_documento = 'MIGR-' || v.id;
-
-DROP FUNCTION IF EXISTS pg_temp.gp_decodifica_causale(TEXT);

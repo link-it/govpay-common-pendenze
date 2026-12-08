@@ -475,6 +475,13 @@ introduciamo parsing in F1.
 
 ### 10.1 `Causale`
 
+> **Superato dalla 3.10 (link-it/govpay#929):** `versamenti.causale_versamento` contiene la
+> causale in chiaro, e la patch 3.10.0 del core converte il vecchio formato `01 ` + base64.
+> La libreria non codifica né decodifica più la causale: `CausaleVersamentoCodec` e
+> `CausaleNonLeggibileException` sono stati eliminati, e `05_documenti_orfani.sql` usa la
+> causale così com'è (o il codice della pendenza se manca), come la patch 3.11.0 del core.
+> Il testo che segue resta come storia delle decisioni.
+
 Formato persistito: `"<tipo> <base64>[ <base64>…]"` —
 `01` semplice, `02` spezzoni, `03` spezzoni con importo.
 

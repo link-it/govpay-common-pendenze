@@ -205,7 +205,6 @@ Le eccezioni sono tutte runtime; il livello REST le traduce (la colonna "Traduzi
 | `TransizioneStatoNonAmmessaException` | Transizione di stato non ammessa (es. annullare un'opzione attivata) | 409 |
 | `ValidazioneNonSuperataException` | Vincoli semantici non rispettati | 400 |
 | `RicercaNonUnivocaException` | Una ricerca che deve restituire al più una riga ne trova più di una | 409 |
-| `CausaleNonLeggibileException` | `versamenti.causale_versamento` in un formato storico non decodificabile | 500 (dato non leggibile) |
 
 Le eccezioni che implementano `ConCasoRifiuto` (`ValidazioneNonSuperataException`, `TransizioneStatoNonAmmessaException`, `NumeroAvvisoNonValidoException`, `PrefissoIuvNonNumericoException`) possono identificare il caso del rifiuto con un valore di `CasoRifiuto`, così chi usa la libreria lo riconosce senza interpretare il testo del messaggio. `NumeroAvvisoNonValidoException` è una `IllegalArgumentException` e `PrefissoIuvNonNumericoException` una `IllegalStateException`.
 
