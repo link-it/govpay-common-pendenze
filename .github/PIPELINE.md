@@ -141,7 +141,6 @@ quindi gia' disponibili a questo repository: non serve ridefinirli qui.
 | `SONAR_TOKEN` | Token SonarCloud | org `link-it` |
 | `NVD_API_KEY` | API key NVD (alza il rate limit di Dependency-Check) | org `link-it` |
 | `OSS_INDEX_PASSWORD` | Password/token OSS Index | org `link-it` |
-| `GH_TOKEN` | PAT per la creazione della GitHub Release. Opzionale: se non definito, `softprops/action-gh-release` usa il `GITHUB_TOKEN` del workflow (che ha `contents: write`) | opzionale |
 
 ### Come ottenere i secrets
 
@@ -156,8 +155,7 @@ View Account -> Generate User Token.
 **GPG_PRIVATE_KEY / GPG_PASSPHRASE** — chiave pubblicata su un keyserver, esportata
 in formato ASCII armored (`gpg --armor --export-secret-keys <keyid>`).
 
-**GH_TOKEN** — GitHub Settings -> Developer settings -> Personal access tokens
-(classic) con permessi `repo` e `write:packages`.
+**Token GitHub per le release:** non serve un secret. La creazione della GitHub release usa il token automatico del workflow (`github.token`), che ha `contents: write`.
 
 ### SonarCloud
 
@@ -314,7 +312,7 @@ un warning invece di far fallire il build.
 - Verifica che `target/site/jacoco/jacoco.xml` sia stato generato
 
 ### La GitHub Release non viene creata
-- Verifica i permessi di `GH_TOKEN`
+- Verificare che il workflow abbia `permissions: contents: write` (la release usa `github.token`)
 - Il job si attiva solo sui tag: `git push origin <tag>`
 
 ### Il deploy su Maven Central fallisce

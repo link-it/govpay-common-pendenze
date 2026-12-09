@@ -412,7 +412,7 @@ jobs:
           jar/govpay-common-pendenze-${{ github.ref_name }}.jar
           release-reports-${{ github.ref_name }}.zip
       env:
-        GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+        GITHUB_TOKEN: ${{ github.token }}
 
   # ── Deploy RELEASE su Maven Central (solo tag) ──────────────────────
   release-on-tag:
