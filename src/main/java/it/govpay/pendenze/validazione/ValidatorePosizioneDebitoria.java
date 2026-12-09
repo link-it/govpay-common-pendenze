@@ -8,9 +8,11 @@ import it.govpay.pendenze.model.StatoOpzionePagamento;
 import it.govpay.pendenze.model.StatoPendenza;
 
 import it.govpay.pendenze.entity.OpzionePagamento;
+import it.govpay.pendenze.entity.PdDebitore;
 import it.govpay.pendenze.entity.Pendenza;
 import it.govpay.pendenze.entity.PosizioneDebitoria;
 import it.govpay.pendenze.entity.VocePendenza;
+import it.govpay.pendenze.exception.CasoRifiuto;
 import it.govpay.pendenze.exception.ValidazioneNonSuperataException;
 import it.govpay.pendenze.model.DettaglioContabile;
 import it.govpay.pendenze.model.TipoRiferimentoVocePendenza;
@@ -34,23 +36,62 @@ public final class ValidatorePosizioneDebitoria {
     }
 
     /**
+     * Lunghezze delle colonne di {@code debitori}: un valore piu' lungo arriverebbe fino al
+     * database invece di essere rifiutato. Sono i soli vincoli sulla consistenza dei dati; i
+     * pattern e i limiti piu' stretti del contratto REST restano al livello API.
+     */
+    private static void validaAnagraficaDebitore(it.govpay.pendenze.entity.Debitore d) {
+        if (d.getTipo() == null) {
+            throw new ValidazioneNonSuperataException("'tipo' del debitore e' obbligatorio");
+        }
+        if (d.getIdentificativo() == null || d.getIdentificativo().isBlank()) {
+            throw new ValidazioneNonSuperataException("'identificativo' del debitore e' obbligatorio");
+        }
+        controllaLunghezza("identificativo", d.getIdentificativo(), 35);
+        controllaLunghezza("anagrafica", d.getAnagrafica(), 70);
+        controllaLunghezza("indirizzo", d.getIndirizzo(), 70);
+        controllaLunghezza("civico", d.getCivico(), 16);
+        controllaLunghezza("cap", d.getCap(), 16);
+        controllaLunghezza("localita", d.getLocalita(), 35);
+        controllaLunghezza("provincia", d.getProvincia(), 35);
+        controllaLunghezza("nazione", d.getNazione(), 2);
+        controllaLunghezza("email", d.getEmail(), 256);
+        controllaLunghezza("cellulare", d.getCellulare(), 35);
+    }
+
+    private static void controllaLunghezza(String campo, String valore, int massimo) {
+        if (valore != null && valore.length() > massimo) {
+            throw new ValidazioneNonSuperataException("'" + campo + "' del debitore non puo' superare "
+                    + massimo + " caratteri (" + valore.length() + " forniti)");
+        }
+    }
+
+    /**
      * @param posizione posizione da validare, con l'aggregato già collegato
      * @throws ValidazioneNonSuperataException se un vincolo semantico non è rispettato
      */
     public static void valida(PosizioneDebitoria posizione) {
-        if (posizione.getSoggettiDebitori().isEmpty()) {
+        if (posizione.getPdDebitori().isEmpty()) {
             throw new ValidazioneNonSuperataException(
-                    "la posizione debitoria deve avere almeno un soggetto debitore");
+                    "la posizione debitoria deve avere almeno un debitore");
         }
-        if (posizione.getOpzioniPagamento().isEmpty()) {
-            throw new ValidazioneNonSuperataException(
-                    "la posizione debitoria deve avere almeno un'opzione di pagamento");
+        Set<String> identificativiDebitori = new HashSet<>();
+        for (PdDebitore pdDebitore : posizione.getPdDebitori()) {
+            validaAnagraficaDebitore(pdDebitore.getDebitore());
+            String identificativo = pdDebitore.getDebitore().getIdentificativo();
+            if (!identificativiDebitori.add(identificativo)) {
+                throw new ValidazioneNonSuperataException(
+                        "piu' debitori della posizione hanno lo stesso identificativo [" + identificativo + "]");
+            }
+            if (pdDebitore.getOpzioniPagamento().isEmpty()) {
+                throw new ValidazioneNonSuperataException(
+                        "ogni debitore della posizione debitoria deve avere almeno un'opzione di pagamento");
+            }
         }
         for (OpzionePagamento opzione : posizione.getOpzioniPagamento()) {
             validaOpzione(opzione);
         }
         validaStati(posizione);
-        validaSpeseNotificaEnotificaSend(posizione);
         validaNumeroAvvisoNonDuplicatoNellAggregato(posizione);
         validaIdPendenzaNonDuplicatoNellAggregato(posizione);
     }
@@ -134,7 +175,7 @@ public final class ValidatorePosizioneDebitoria {
                 if (numeroAvviso != null && !numeriAvviso.add(numeroAvviso)) {
                     throw new ValidazioneNonSuperataException(
                             "piu' pendenze della stessa richiesta hanno lo stesso numeroAvviso ["
-                                    + numeroAvviso + "]");
+                                    + numeroAvviso + "]", CasoRifiuto.NUMERO_AVVISO_GIA_USATO);
                 }
             }
         }
@@ -183,7 +224,35 @@ public final class ValidatorePosizioneDebitoria {
      * {@code PosizioneDebitoriaMapper#sostituisciVoci} in govpay-pendenze-api) indicizza le voci
      * esistenti con {@code Collectors.toMap}, che non accetta chiavi duplicate.
      */
+    /**
+     * Notifica SEND della pendenza: il NAV e' ammesso solo con la notifica abilitata, e' di 18
+     * cifre e non coincide con il numero avviso della pendenza. Il numero avviso puo' non essere
+     * ancora assegnato: il confronto con esso si ripete dopo l'assegnazione.
+     */
+    public static void validaNotificaSend(Pendenza pendenza) {
+        String nav = pendenza.getSendNav();
+        if (nav == null) {
+            return;
+        }
+        if (!pendenza.isSendAbilitato()) {
+            throw new ValidazioneNonSuperataException("'sendNav' della pendenza [" + pendenza.getIdPendenza()
+                    + "] e' ammesso solo con la notifica SEND abilitata", CasoRifiuto.NAV_SEND_SENZA_NOTIFICA);
+        }
+        if (!NAV_SEND.matcher(nav).matches()) {
+            throw new ValidazioneNonSuperataException("'sendNav' della pendenza [" + pendenza.getIdPendenza()
+                    + "] deve essere di 18 cifre");
+        }
+        if (nav.equals(pendenza.getNumeroAvviso())) {
+            throw new ValidazioneNonSuperataException("'sendNav' della pendenza [" + pendenza.getIdPendenza()
+                    + "] non puo' coincidere con il numero avviso della pendenza stessa",
+                    CasoRifiuto.NAV_SEND_UGUALE_A_NUMERO_AVVISO);
+        }
+    }
+
+    private static final java.util.regex.Pattern NAV_SEND = java.util.regex.Pattern.compile("\\d{18}");
+
     private static void validaPendenza(Pendenza pendenza) {
+        validaNotificaSend(pendenza);
         int numeroVoci = pendenza.getVoci().size();
         if (numeroVoci < 1 || numeroVoci > 5) {
             throw new ValidazioneNonSuperataException(
@@ -200,7 +269,7 @@ public final class ValidatorePosizioneDebitoria {
             if (!idVociViste.add(voce.getIdVocePendenza())) {
                 throw new ValidazioneNonSuperataException(
                         "la pendenza [" + pendenza.getIdPendenza() + "] ha piu' voci con lo stesso idVocePendenza ["
-                                + voce.getIdVocePendenza() + "]");
+                                + voce.getIdVocePendenza() + "]", CasoRifiuto.VOCE_DUPLICATA);
             }
             validaScalaImporto(BigDecimal.valueOf(voce.getImporto()), "la voce [" + voce.getIdVocePendenza() + "]");
             validaLimitiImporto(BigDecimal.valueOf(voce.getImporto()), "la voce [" + voce.getIdVocePendenza() + "]");
@@ -211,7 +280,7 @@ public final class ValidatorePosizioneDebitoria {
         if (sommaVoci.compareTo(BigDecimal.valueOf(pendenza.getImporto())) != 0) {
             throw new ValidazioneNonSuperataException(
                     "la pendenza [" + pendenza.getIdPendenza() + "] ha importo " + pendenza.getImporto()
-                            + " ma la somma delle voci e' " + sommaVoci);
+                            + " ma la somma delle voci e' " + sommaVoci, CasoRifiuto.IMPORTO_DIVERSO_DA_SOMMA_VOCI);
         }
     }
 
@@ -314,8 +383,7 @@ public final class ValidatorePosizioneDebitoria {
                     "la voce [" + voce.getIdVocePendenza() + "] ha un dettaglioContabile INCASSO_TIPICO con sia"
                             + " emissioneFattura sia nrDocumento: sono alternativi, non ammessi insieme");
         }
-        // SpeseNotifica: nessun vincolo di campo qui, solo l'incrocio con notificaSend
-        // (validaSpeseNotificaEnotificaSend, sull'intera posizione).
+        // SpeseNotifica: nessun vincolo.
     }
 
     private static void richiedeEsattamenteUno(VocePendenza voce, String tipo, String nome1, Object valore1,
@@ -326,28 +394,6 @@ public final class ValidatorePosizioneDebitoria {
                     "la voce [" + voce.getIdVocePendenza() + "] ha un dettaglioContabile " + tipo + " con "
                             + presenti + " tra " + nome1 + "/" + nome2 + "/" + nome3
                             + " valorizzati: deve essere presente esattamente uno");
-        }
-    }
-
-    /**
-     * {@code SPESE_NOTIFICA} va indicato solo se l'importo della voce include già le spese
-     * di notifica SEND calcolate autonomamente dall'applicativo — in quel caso
-     * {@code notificaSend} non deve essere attivo sulla posizione, altrimenti le spese
-     * verrebbero applicate due volte (semantica esplicita dello YAML v3).
-     */
-    private static void validaSpeseNotificaEnotificaSend(PosizioneDebitoria posizione) {
-        if (!posizione.isNotificaSend()) {
-            return;
-        }
-        boolean presenteSpeseNotifica = posizione.getOpzioniPagamento().stream()
-                .flatMap(o -> o.getPendenze().stream())
-                .flatMap(p -> p.getVoci().stream())
-                .flatMap(v -> v.getDettaglioContabile().stream())
-                .anyMatch(DettaglioContabile.SpeseNotifica.class::isInstance);
-        if (presenteSpeseNotifica) {
-            throw new ValidazioneNonSuperataException(
-                    "notificaSend e' attivo ma una voce ha gia' un dettaglioContabile SPESE_NOTIFICA: le spese"
-                            + " verrebbero applicate due volte");
         }
     }
 }

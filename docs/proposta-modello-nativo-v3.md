@@ -1,5 +1,7 @@
 # Proposta di disegno — modello nativo v3
 
+> **Superato in parte.** Le opzioni di pagamento si agganciano ora al singolo debitore (`pd_debitori`) e `soggetti_debitori` è sostituita da `debitori`: dove questo documento parla di `SoggettoDebitore`, `soggettiDebitori`, `notificaSend`/`navNotifica` sulla posizione (la notifica SEND è ora per opzione di pagamento) o `soggetti_debitori`, vale `opzioni-di-pagamento-per-debitore.md`.
+
 Documento di proposta per il modello dati/entità JPA dell'evolutiva api-pendenze
 v3, dopo l'abbandono del porting del modello legacy (issue #8, PR #9). Sostituisce
 concettualmente `proposta-libreria-pendenze.md`/`f1-modello-e-entita.md` (che
@@ -260,6 +262,12 @@ gli enum di dominio (`TipoSoggetto`, stati, tipologie) non hanno equivalente in
 nostro; il bean `Clock` e il customizer del fuso orario Hibernate di
 `PendenzeAutoConfiguration` sono originali, `govpay-common` non espone nulla
 del genere.
+
+**Aggiornamento sul fuso orario:** la configurazione di Hibernate è ora di
+`govpay-common` (`DatabaseTimezoneAutoConfiguration`), perché riguarda tutti i
+componenti che condividono il database. La libreria non ha più un proprio
+customizer né la property `govpay.pendenze.fuso-orario`; il bean `Clock` usa
+`DateTimePatterns.DEFAULT_TIME_ZONE`.
 
 **Per `GeneratoreIuv`**: `govpay-common.utils.IuvUtils` ha oggi solo funzioni di
 **verifica** (`isIuvInterno`, `isNumeric` — per capire se uno IUV già esistente
@@ -657,9 +665,7 @@ esattamente uno tra i rispettivi campi alternativi (`capitolo`/
 `accertamento`/`pianoFinanziario5Livello`; `conto`/`commessa`/
 `nrDocumento`); `INCASSO_TIPICO` non ammette sia `emissioneFattura` sia
 `nrDocumento` insieme; `UNKNOWN_ENTRIES` sempre rifiutato in scrittura;
-`notificaSend` attivo con una voce che ha già `SPESE_NOTIFICA` rifiutato
-(altrimenti le spese verrebbero applicate due volte — semantica esplicita
-dello YAML v3). Non validati i vincoli di lunghezza dei singoli campi (già
+nessun vincolo tra `SPESE_NOTIFICA` e `notificaSend`. Non validati i vincoli di lunghezza dei singoli campi (già
 espressi dallo schema JSON, non compito di questa libreria).
 
 13 nuovi test (92 totali): `DettaglioContabileConverterTest` (4, incluso il
@@ -1243,6 +1249,13 @@ implementando il fix di sicurezza del §36, non con una discussione separata doc
 
 ## 28. Causale dei versamenti orfani: documento sintetizzato in migrazione, `descrizione` ampliata a 1024 (2026-10-20)
 
+> **Superato dalla 3.10 (link-it/govpay#929):** `versamenti.causale_versamento` contiene la
+> causale in chiaro, e la patch 3.10.0 del core converte il vecchio formato `01 ` + base64.
+> La libreria non codifica né decodifica più la causale: `CausaleVersamentoCodec` e
+> `CausaleNonLeggibileException` sono stati eliminati, e `05_documenti_orfani.sql` usa la
+> causale così com'è (o il codice della pendenza se manca), come la patch 3.11.0 del core.
+> Il testo che segue resta come storia delle decisioni.
+
 Il "punto 4" del wrapper v2 (`GET /pendenze/{idA2A}/{idPendenza}` su un'installazione migrata) richiedeva un documento anche per i versamenti v2 senza raggruppamento (`id_documento NULL`): v3 non ammette una `Pendenza` priva di `PosizioneDebitoria`. Decisioni prese, con motivazione:
 
 - **La causale (decodificata) diventa la `descrizione` del documento sintetizzato**, non un sentinel: verificato che `descrizione` e' un campo genuinamente funzionale in v3 (letto da `AvvisoPdfPayloadMapper`/`RicevutaPdfPayloadMapper` per la stampa, non solo per l'eco del wrapper v2) — scartare la causale o sostituirla con un placeholder avrebbe tolto un'informazione che arriva davvero a un debitore in stampa.
@@ -1439,7 +1452,7 @@ l'unicità.
   Risolto spostando quel bean in una classe di autoconfigurazione separata,
   `GeneratoreIuvAutoConfiguration` (stesse condizioni, registrata a parte in
   `AutoConfiguration.imports`), così resta escludibile indipendentemente da
-  `PendenzeAutoConfiguration` (che ora fornisce solo fuso orario/orologio). Un
+  `PendenzeAutoConfiguration` (che ora fornisce solo l'orologio). Un
   consumatore reale non nota la differenza (entrambe le classi vengono comunque
   auto-importate insieme); solo i test che selezionano esplicitamente quali
   autoconfigurazioni importare devono scegliere quali delle due vogliono.
@@ -2594,6 +2607,13 @@ implementata solo nel wrapper v2 — la v3-nativa non la esponeva affatto. Estes
 mantenendo la distinzione concettuale: `causale` è testo per la singola pendenza (rata),
 `PosizioneDebitoria.descrizione` resta condiviso dall'intera posizione — due concetti distinti,
 non uno sostituisce l'altro.
+
+> **Superato dalla 3.10 (link-it/govpay#929):** `versamenti.causale_versamento` contiene la
+> causale in chiaro, e la patch 3.10.0 del core converte il vecchio formato `01 ` + base64.
+> La libreria non codifica né decodifica più la causale: `CausaleVersamentoCodec` e
+> `CausaleNonLeggibileException` sono stati eliminati, e `05_documenti_orfani.sql` usa la
+> causale così com'è (o il codice della pendenza se manca), come la patch 3.11.0 del core.
+> Il testo che segue resta come storia delle decisioni.
 
 **Spostamento di `CausaleVersamentoCodec`/`CausaleNonLeggibileException`**: vivevano nel
 wrapper (`it.govpay.pendenze.v2.pendenza`, govpay-pendenze-api) — non riutilizzabili dalla

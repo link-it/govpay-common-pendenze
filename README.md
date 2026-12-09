@@ -29,15 +29,15 @@ Il modello è una posizione debitoria (`documenti`) con una o più opzioni di pa
 | [Ricerca e paginazione](#ricerca-e-paginazione) | `it.govpay.pendenze.criteri` | Filtri, ordinamento, paginazione offset/limit e a cursore |
 | Identificativo della posizione | `it.govpay.pendenze.identificativo` | Composizione e scomposizione dell'IUPD (`idA2A` + `idDominio` + codice documento) |
 | [Ricevute pagoPA](#ricevute-pagopa) | `it.govpay.pendenze.ricevuta.pagopa` | Ricostruzione della richiesta di pagamento dalla ricevuta quando l'XML della RPT non c'è |
-| [Configurazione](#configurazione) | `it.govpay.pendenze.config` | Auto-configurazioni: fuso orario, orologio, generatore IUV standard |
+| [Configurazione](#configurazione) | `it.govpay.pendenze.config` | Auto-configurazioni: proprietà, orologio, generatore IUV standard |
 
 ## Integrazione con GovPay
 
 | Componente | Quando serve | Obbligatorio | Ruolo |
 |------------|--------------|--------------|-------|
 | [govpay-bom](https://github.com/link-it/govpay-bom) | build | sì | Parent Maven (`2.0.5-SNAPSHOT`): versioni delle dipendenze e dei plugin, compreso Spring Boot |
-| [govpay-common](https://github.com/link-it/govpay-common) | build e runtime | sì | Dipendenza diretta (`govpay-common.version`, oggi `2.0.4-SNAPSHOT`): `ApplicazioneRepository` e `DominioRepository` per risolvere `idA2A` e dominio, `IuvUtils` e `RisolutoreSegnaposto` per gli IUV, `DateTimePatterns` per il fuso orario di default, `TipoContabilita` per le voci |
-| Database di GovPay, schema 3.11.0 o successivo | runtime | sì | Tabelle scritte: `documenti`, `opzioni_pagamento`, `soggetti_debitori`, `versamenti`, `singoli_versamenti`, `id_messaggio_relativo` (progressivi IUV). Tabelle lette: `rpt`, `pagamenti`, `fr`, `rendicontazioni`, `notifiche` (i repository permettono anche di scriverle) e l'anagrafica `domini`, `applicazioni`. Lo schema è creato e aggiornato dagli script del core: vedi [Schema del database](#schema-del-database) |
+| [govpay-common](https://github.com/link-it/govpay-common) | build e runtime | sì | Dipendenza diretta (`govpay-common.version`, oggi `2.0.4-SNAPSHOT`): `ApplicazioneRepository` e `DominioRepository` per risolvere `idA2A` e dominio, `IuvUtils` e `RisolutoreSegnaposto` per gli IUV, `DateTimePatterns` per il fuso dell'orologio, configurazione delle date sul database, `TipoContabilita` per le voci |
+| Database di GovPay, schema 3.11.0 o successivo | runtime | sì | Tabelle scritte: `documenti`, `debitori`, `pd_debitori`, `opzioni_pagamento`, `versamenti`, `singoli_versamenti`, `id_messaggio_relativo` (progressivi IUV). Tabelle lette: `rpt`, `pagamenti`, `fr`, `rendicontazioni`, `notifiche` (i repository permettono anche di scriverle) e l'anagrafica `domini`, `applicazioni`. Lo schema è creato e aggiornato dagli script del core: vedi [Schema del database](#schema-del-database) |
 | Progetti che usano la libreria | build | - | Dipendenza diretta nel `pom.xml` (proprietà `govpay-common-pendenze.version`): [govpay-pendenze-api](https://github.com/link-it/govpay-pendenze-api), [govpay-pafornode-api](https://github.com/link-it/govpay-pafornode-api), [govpay-console-api](https://github.com/link-it/govpay-console-api) sul ramo `3.11`; [govpay-notify-batch](https://github.com/link-it/govpay-notify-batch) sul ramo `30-modello-dati-v3` |
 
 ## Compilazione
@@ -103,8 +103,10 @@ La libreria porta con sé `spring-boot-starter-data-jpa`, `govpay-common`, Jacks
 
 Le auto-configurazioni registrate in `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports` si attivano da sole:
 
-- `PendenzeAutoConfiguration`: proprietà `govpay.pendenze.*`, il bean `Clock` della libreria (`pendenzeClock`, sul fuso configurato) e un `HibernatePropertiesCustomizer` che imposta `hibernate.jdbc.time_zone` allo stesso fuso, se l'applicazione non l'ha già impostato;
+- `PendenzeAutoConfiguration`: proprietà `govpay.pendenze.*` e il bean `Clock` della libreria (`pendenzeClock`, fuso `Europe/Rome`);
 - `GeneratoreIuvAutoConfiguration`: il `GeneratoreIuv` standard, registrato se nel contesto c'è un `DominioRepository` e nessun altro `GeneratoreIuv`.
+
+Le colonne temporali contengono l'ora `Europe/Rome`: Hibernate è configurato da `DatabaseTimezoneAutoConfiguration` di govpay-common (vedi [Date sul database](https://github.com/link-it/govpay-common/blob/3.11.x/README.md#date-sul-database)), e la JVM dell'applicazione ha lo stesso fuso. Nei test a slice (per esempio `@DataJpaTest`) che importano `PendenzeAutoConfiguration` va importata anche `DatabaseTimezoneAutoConfiguration`.
 
 Servizi, entità e repository vanno invece inclusi dall'applicazione:
 
@@ -151,14 +153,20 @@ Se la scansione non include `it.govpay.pendenze.iuv`, `GeneratoreIuvAutoConfigur
 
 | Metodo | Operazione |
 |--------|------------|
-| `crea(DatiPosizioneDebitoria)` | Crea una posizione debitoria con opzioni, pendenze, voci e soggetti debitori; assegna IUV e numero avviso dove mancano |
+| `crea(DatiPosizioneDebitoria)` | Crea una posizione debitoria con i suoi debitori, ciascuno con le proprie opzioni, pendenze e voci; assegna IUV e numero avviso dove mancano |
 | `aggiorna`, `aggiornaPendenza` | Aggiornamento parziale della posizione o di una pendenza (`ModificaCampo` distingue "non indicato" da "indicato a null") |
-| `aggiungiOpzionePagamento`, `aggiungiPendenza` | Aggiunta di un'opzione o di una pendenza a una posizione esistente |
+| `aggiungiOpzionePagamento`, `aggiungiPendenza` | Aggiunta di un'opzione (una per ciascun debitore) o di una pendenza a una posizione esistente |
+| `aggiungiDebitore`, `aggiornaDebitore`, `rimuoviDebitore` | Aggiunta, modifica e rimozione logica di un debitore di una posizione esistente (vedi [opzioni di pagamento per debitore](docs/opzioni-di-pagamento-per-debitore.md)) |
 | `annulla`, `ripristina` | Annullamento e ripristino di un'opzione di pagamento |
+| `aggiornaNotificaSend` | Abilitazione e NAV di notifica SEND di un'opzione, scritti sulla prima pendenza dell'opzione (vedi [opzioni di pagamento per debitore](docs/opzioni-di-pagamento-per-debitore.md)) |
+| `isPubblicata` | Posizione pubblicata: senza data di pubblicazione o con la data raggiunta |
 | `registraEsitoPendenza`, `registraImportoSend` | Esito di una pendenza; importo delle spese di notifica SEND |
 | `trovaPerId`, `trovaPerIdentificativo`, `trovaPendenzaPerIdentificativo` | Lettura per chiave interna o per identificativo pubblico (`idA2A` + `idPosizioneDebitoria` o `idPendenza`) |
 | `cercaPerDebitore*`, `cercaPendenze*`, `cercaPendenzeFiltrate*` | Ricerche con o senza conteggio e a cursore |
 | `idPosizioneDebitoriaPubblica` | Identificativo pubblico (IUPD) di una posizione |
+| `bloccaPosizione`, `bloccaPosizioneDellaPendenza` | Blocco di una posizione fino al termine della transazione del chiamante |
+
+Ogni scrittura su una posizione esistente blocca per prima la riga della posizione, così le scritture concorrenti sulla stessa posizione si accodano. Un'applicazione che legge pendenze o posizione nella stessa transazione prima di chiamare il servizio deve chiamare il blocco **prima di quella lettura**: il blocco non aggiorna le entità già caricate. Se il blocco non si ottiene entro l'attesa massima il servizio solleva `ModificaConcorrenteException` e la transazione va annullata.
 
 `RicevutaRendicontazioneService` (sola lettura) restituisce ricevute (`cercaRicevute*`, `trovaRicevuta`), XML della richiesta di pagamento (`trovaXmlRichiestaPagamento`), rendicontazioni (`cercaRendicontazioni*`) e RPT filtrate (`cercaRptFiltrate*`).
 
@@ -170,7 +178,8 @@ Tutti gli istanti scritti dalla libreria vengono dal bean `Clock`: un test o un'
 |--------|---------|------------|
 | `PosizioneDebitoria` | `documenti` | `PosizioneDebitoriaRepository` |
 | `OpzionePagamento` | `opzioni_pagamento` | `OpzionePagamentoRepository` |
-| `SoggettoDebitore` | `soggetti_debitori` | (tramite `PosizioneDebitoria`) |
+| `PdDebitore` | `pd_debitori` | (tramite `PosizioneDebitoria`) |
+| `Debitore` | `debitori` | (tramite `PdDebitore`) |
 | `Pendenza` | `versamenti` | `PendenzaRepository` |
 | `VocePendenza` | `singoli_versamenti` | (tramite `Pendenza`) |
 | `Rpt`, `RptXmlRptEntity` | `rpt` | `RptRepository`, `RptXmlRptRepository` |
@@ -196,7 +205,8 @@ Le eccezioni sono tutte runtime; il livello REST le traduce (la colonna "Traduzi
 | `TransizioneStatoNonAmmessaException` | Transizione di stato non ammessa (es. annullare un'opzione attivata) | 409 |
 | `ValidazioneNonSuperataException` | Vincoli semantici non rispettati | 400 |
 | `RicercaNonUnivocaException` | Una ricerca che deve restituire al più una riga ne trova più di una | 409 |
-| `CausaleNonLeggibileException` | `versamenti.causale_versamento` in un formato storico non decodificabile | 500 (dato non leggibile) |
+
+Le eccezioni che implementano `ConCasoRifiuto` (`ValidazioneNonSuperataException`, `TransizioneStatoNonAmmessaException`, `NumeroAvvisoNonValidoException`, `PrefissoIuvNonNumericoException`) possono identificare il caso del rifiuto con un valore di `CasoRifiuto`, così chi usa la libreria lo riconosce senza interpretare il testo del messaggio. `NumeroAvvisoNonValidoException` è una `IllegalArgumentException` e `PrefissoIuvNonNumericoException` una `IllegalStateException`.
 
 ### IUV e numero avviso
 
@@ -212,18 +222,18 @@ Le eccezioni sono tutte runtime; il livello REST le traduce (la colonna "Traduzi
 
 ### Ricevute pagoPA
 
-`RicostruttoreRichiestaPagamento` ricostruisce `CtPaymentPA` e `CtPaymentPAV2` da `paSendRT`/`paSendRTV2` e dalla pendenza quando `rpt.xml_rpt` non è disponibile (per esempio pagamenti avviati dal Nodo). `JaxbUtils` e gli adapter del package servono a leggere e scrivere i tracciati.
+`RicostruttoreRichiestaPagamento` ricostruisce `CtPaymentPA` e `CtPaymentPAV2` da `paSendRT`/`paSendRTV2` e dalla pendenza quando `rpt.xml_rpt` non è disponibile (per esempio pagamenti avviati dal Nodo). `JaxbUtils` e gli adapter del package servono a leggere e scrivere i tracciati. Le date con ora (`xs:dateTime`) sono lette in ora `Europe/Rome`: un valore con offset (`Z` compreso) è convertito in quel fuso, un valore senza offset vi appartiene già; in scrittura il fuso non è indicato.
 
 ### Documenti di disegno
 
-In [docs](docs) ci sono i documenti di analisi e disegno del modello v3: [proposta-modello-nativo-v3.md](docs/proposta-modello-nativo-v3.md) e [riconciliazione-legacy-v3.md](docs/riconciliazione-legacy-v3.md) sono quelli di riferimento; gli altri sono archiviati e lo dichiarano in testa.
+In [docs](docs) ci sono i documenti di analisi e disegno del modello v3: [proposta-modello-nativo-v3.md](docs/proposta-modello-nativo-v3.md), [riconciliazione-legacy-v3.md](docs/riconciliazione-legacy-v3.md) e [opzioni-di-pagamento-per-debitore.md](docs/opzioni-di-pagamento-per-debitore.md) (debitori e opzioni di pagamento) sono quelli di riferimento; gli altri sono archiviati e lo dichiarano in testa.
 
 ## Schema del database
 
 La libreria non crea né modifica lo schema: richiede il database di GovPay alla versione **3.11.0** o successiva, quella che introduce il modello v3 delle posizioni debitorie ([Issue #901](https://github.com/link-it/govpay/issues/901) del core, ramo `3.11.x`). Lo schema è definito dagli script del core in [`src/main/resources/db/sql`](https://github.com/link-it/govpay/tree/3.11.x/src/main/resources/db/sql), per PostgreSQL, MySQL/MariaDB, Oracle, SQL Server e HSQLDB:
 
 - `gov_pay.sql`: installazione nuova;
-- `patch/3.11.0.sql`: aggiornamento di un database esistente. Aggiunge a `documenti` le colonne `id_unita_operativa`, `data_pubblicazione`, `notifica_send`, `nav_notifica`, `data_ultima_modifica_aca`, `data_ultima_comunicazione_aca`, `data_creazione`, `data_ultimo_aggiornamento`, `versione` e porta `descrizione` a 1024 caratteri; aggiunge a `versamenti` le colonne `numero_rata` e `id_opzione_pagamento`; crea `opzioni_pagamento` e `soggetti_debitori`; migra i dati esistenti al modello v3;
+- `patch/3.11.0.sql`: aggiornamento di un database esistente. Aggiunge a `documenti` le colonne `id_unita_operativa`, `data_pubblicazione`, `data_ultima_modifica_aca`, `data_ultima_comunicazione_aca`, `data_creazione`, `data_ultimo_aggiornamento`, `versione` e porta `descrizione` a 1024 caratteri; aggiunge a `versamenti` le colonne `numero_rata` e `id_opzione_pagamento`; crea `debitori`, `pd_debitori` e `opzioni_pagamento`; migra i dati esistenti al modello v3;
 - `migrazione/riallineamento-v3.sql`: da eseguire una volta, al passaggio all'API v3, su un database già aggiornato alla 3.11.0 su cui il core v2 ha continuato a scrivere.
 
 Lo schema SQL del core è la fonte: il mapping delle entità si adegua alle colonne del core (nomi, tipi, nullabilità), non il contrario.
@@ -248,13 +258,13 @@ La libreria non ha un proprio `application.properties`: le proprietà si imposta
 
 | Proprietà | Variabile d'ambiente | Default | Descrizione |
 |-----------|----------------------|---------|-------------|
-| `govpay.pendenze.fuso-orario` | `GOVPAY_PENDENZE_FUSOORARIO` | `Europe/Rome` | Fuso orario con cui la libreria interpreta le colonne `TIMESTAMP` (senza fuso) dello schema GovPay. Usato dal bean `Clock` e, se l'applicazione non lo imposta, per `hibernate.jdbc.time_zone` |
+| `govpay.pendenze.giorni-massimi-data-pubblicazione` | `GOVPAY_PENDENZE_GIORNIMASSIMIDATAPUBBLICAZIONE` | `7` | Giorni massimi tra oggi e una data di pubblicazione futura |
+| `govpay.pendenze.attesa-massima-blocco` | `GOVPAY_PENDENZE_ATTESAMASSIMABLOCCO` | `5s` | Attesa massima del blocco su una posizione debitoria occupata da un'altra transazione |
 
 Proprietà dell'applicazione che influenzano la libreria:
 
 | Proprietà | Effetto |
 |-----------|---------|
-| `spring.jpa.properties.hibernate.jdbc.time_zone` | Se impostata, la libreria non la sovrascrive con `govpay.pendenze.fuso-orario` |
 | `spring.autoconfigure.exclude` | Con `it.govpay.pendenze.config.GeneratoreIuvAutoConfiguration` disattiva il generatore IUV standard |
 
 La libreria non legge altre proprietà; le configurazioni di govpay-common (connettori, GDE, tracciatura dei log) sono descritte nel [README di govpay-common](https://github.com/link-it/govpay-common#configurazione).

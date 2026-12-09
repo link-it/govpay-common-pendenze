@@ -2,6 +2,12 @@ package it.govpay.pendenze.service;
 
 import java.time.Clock;
 import java.time.OffsetDateTime;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -12,22 +18,31 @@ import java.util.Deque;
 import java.util.HashSet;
 import java.util.Set;
 import it.govpay.pendenze.comando.AggiornamentoPendenza;
+import it.govpay.pendenze.config.PendenzeProperties;
+import it.govpay.pendenze.comando.DatiAggiornamentoDebitore;
+import it.govpay.pendenze.comando.DatiPdDebitore;
 import it.govpay.pendenze.comando.AggiornamentoPosizioneDebitoria;
 import it.govpay.pendenze.comando.DatiOpzionePagamento;
+import it.govpay.pendenze.comando.DatiOpzionePagamentoDebitore;
 import it.govpay.pendenze.comando.DatiPendenza;
 import it.govpay.pendenze.comando.DatiPosizioneDebitoria;
 import it.govpay.pendenze.comando.DatiVocePendenza;
+import it.govpay.pendenze.comando.ModificaCampo;
 import java.util.stream.Collectors;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import jakarta.persistence.LockTimeoutException;
+import jakarta.persistence.OptimisticLockException;
 import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.PessimisticLockException;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import it.govpay.common.entity.ApplicazioneEntity;
@@ -41,23 +56,24 @@ import it.govpay.pendenze.criteri.PaginaSenzaConteggio;
 import it.govpay.pendenze.entity.OpzionePagamento;
 import it.govpay.pendenze.entity.Pendenza;
 import it.govpay.pendenze.entity.PosizioneDebitoria;
-import it.govpay.pendenze.entity.SoggettoDebitore;
+import it.govpay.pendenze.entity.PdDebitore;
 import it.govpay.pendenze.entity.VocePendenza;
+import it.govpay.pendenze.exception.CasoRifiuto;
+import it.govpay.pendenze.exception.ConCasoRifiuto;
 import it.govpay.pendenze.exception.ModificaConcorrenteException;
 import it.govpay.pendenze.exception.RisorsaGiaEsistenteException;
 import it.govpay.pendenze.exception.RisorsaNonTrovataException;
 import it.govpay.pendenze.exception.TransizioneStatoNonAmmessaException;
 import it.govpay.pendenze.exception.ValidazioneNonSuperataException;
 import it.govpay.pendenze.identificativo.IdentificatorePosizioneDebitoria;
-import it.govpay.pendenze.identificativo.IdentificatorePosizioneDebitoria.ComponentiIdentificativo;
 import it.govpay.pendenze.model.StatoOpzionePagamento;
-import it.govpay.pendenze.model.StatoPagamento;
 import it.govpay.pendenze.model.StatoPendenza;
 import it.govpay.pendenze.model.TipologiaOpzionePagamento;
 import it.govpay.pendenze.repository.OpzionePagamentoRepository;
 import it.govpay.pendenze.repository.PendenzaRepository;
 import it.govpay.pendenze.repository.PosizioneDebitoriaRepository;
 import it.govpay.pendenze.repository.RendicontazioneRepository;
+import it.govpay.pendenze.repository.RptRepository;
 import it.govpay.pendenze.spi.GeneratoreIuv;
 import it.govpay.pendenze.spi.IdentificativiPagamento;
 import it.govpay.pendenze.validazione.ValidatorePosizioneDebitoria;
@@ -84,15 +100,17 @@ public class PosizioneDebitoriaService {
     private final ApplicazioneRepository applicazioneRepository;
     private final DominioRepository dominioRepository;
     private final RendicontazioneRepository rendicontazioneRepository;
+    private final RptRepository rptRepository;
     private final Clock clock;
+    private final int giorniMassimiDataPubblicazione;
+    private final Duration attesaMassimaBlocco;
     private final ObjectProvider<GeneratoreIuv> generatoreIuvProvider;
 
     /**
      * Iniettato per campo, non da costruttore (a differenza degli altri collaboratori di
      * questa classe): {@code @PersistenceContext} e' l'idioma standard JPA per
-     * {@link EntityManager}, non un normale bean Spring — usato solo da {@link #attiva}/
-     * {@link #annulla} per {@code entityManager.lock(..., OPTIMISTIC_FORCE_INCREMENT)} (vedi
-     * i loro Javadoc).
+     * {@link EntityManager}, non un normale bean Spring — usato per il blocco della posizione
+     * e per l'incremento della sua versione.
      */
     @PersistenceContext
     private EntityManager entityManager;
@@ -108,15 +126,18 @@ public class PosizioneDebitoriaService {
     public PosizioneDebitoriaService(PosizioneDebitoriaRepository posizioneDebitoriaRepository,
             OpzionePagamentoRepository opzionePagamentoRepository, PendenzaRepository pendenzaRepository,
             ApplicazioneRepository applicazioneRepository, DominioRepository dominioRepository,
-            RendicontazioneRepository rendicontazioneRepository,
-            Clock clock, ObjectProvider<GeneratoreIuv> generatoreIuvProvider) {
+            RendicontazioneRepository rendicontazioneRepository, RptRepository rptRepository,
+            Clock clock, PendenzeProperties properties, ObjectProvider<GeneratoreIuv> generatoreIuvProvider) {
         this.posizioneDebitoriaRepository = posizioneDebitoriaRepository;
         this.opzionePagamentoRepository = opzionePagamentoRepository;
         this.pendenzaRepository = pendenzaRepository;
         this.applicazioneRepository = applicazioneRepository;
         this.dominioRepository = dominioRepository;
         this.rendicontazioneRepository = rendicontazioneRepository;
+        this.rptRepository = rptRepository;
         this.clock = clock;
+        this.giorniMassimiDataPubblicazione = properties.giorniMassimiDataPubblicazione();
+        this.attesaMassimaBlocco = properties.attesaMassimaBlocco();
         this.generatoreIuvProvider = generatoreIuvProvider;
     }
 
@@ -199,6 +220,74 @@ public class PosizioneDebitoriaService {
                                 idApplicazione, idDominio, componenti.codDocumento()))));
     }
 
+    /*
+     * Blocco della posizione debitoria. Ogni scrittura su una posizione esistente lo acquisisce
+     * per primo, prima di leggere e modificare l'aggregato.
+     */
+
+    /**
+     * Blocca la posizione debitoria fino al termine della transazione del chiamante. Va chiamato
+     * prima di caricare qualunque entita' della posizione: il blocco non aggiorna quelle gia'
+     * presenti nel contesto di persistenza. Richiamarlo nella stessa transazione non ha effetto.
+     *
+     * @param idA2A                identificativo del gestionale responsabile
+     * @param idPosizioneDebitoria identificativo pubblico della posizione
+     * @return {@code false} se la posizione non esiste, e non c'e' quindi nulla da bloccare
+     * @throws ModificaConcorrenteException se il blocco non si ottiene entro l'attesa massima
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean bloccaPosizione(String idA2A, String idPosizioneDebitoria) {
+        return blocca(risolviIdApplicazione(idA2A).flatMap(idApplicazione -> IdentificatorePosizioneDebitoria
+                .scomponi(idA2A, idPosizioneDebitoria)
+                .flatMap(componenti -> risolviIdDominio(componenti.idDominio())
+                        .flatMap(idDominio -> posizioneDebitoriaRepository.findIdByChiave(idApplicazione, idDominio,
+                                componenti.codDocumento())))));
+    }
+
+    /** Come {@link #bloccaPosizione(String, String)}, dalla chiave logica della posizione. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean bloccaPosizione(Long idApplicazione, Long idDominio, String codDocumento) {
+        return blocca(posizioneDebitoriaRepository.findIdByChiave(idApplicazione, idDominio, codDocumento));
+    }
+
+    /** Come {@link #bloccaPosizione(String, String)}, dalla pendenza identificata nel gestionale. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean bloccaPosizioneDellaPendenza(String idA2A, String idPendenza) {
+        return blocca(risolviIdApplicazione(idA2A).flatMap(
+                idApplicazione -> posizioneDebitoriaRepository.findIdByPendenza(idApplicazione, idPendenza)));
+    }
+
+    /** Come {@link #bloccaPosizione(String, String)}, dalla chiave interna della pendenza. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean bloccaPosizioneDellaPendenza(Long idPendenza) {
+        return blocca(posizioneDebitoriaRepository.findIdByIdPendenzaInterno(idPendenza));
+    }
+
+    private void bloccaPosizioneDellOpzione(UUID idOpzionePagamento) {
+        blocca(posizioneDebitoriaRepository.findIdByOpzionePagamento(idOpzionePagamento));
+    }
+
+    /**
+     * Incrementa la versione della posizione, gia' bloccata, anche se nessun suo campo cambia.
+     */
+    private void incrementaVersione(PosizioneDebitoria posizione) {
+        entityManager.lock(posizione, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
+    }
+
+    private boolean blocca(Optional<Long> idPosizione) {
+        if (idPosizione.isEmpty()) {
+            return false;
+        }
+        try {
+            return entityManager.find(PosizioneDebitoria.class, idPosizione.get(), LockModeType.PESSIMISTIC_WRITE,
+                    Map.of("jakarta.persistence.lock.timeout",
+                            Math.toIntExact(attesaMassimaBlocco.toMillis()))) != null;
+        } catch (PessimisticLockException | LockTimeoutException | OptimisticLockException e) {
+            throw new ModificaConcorrenteException(
+                    "la posizione debitoria e' in corso di modifica da un'altra operazione: riprovare");
+        }
+    }
+
     /**
      * Crea l'aggregato a partire da dati a valore, privi di stati e identita JPA.
      * Il servizio costruisce nuove entita, inizializza opzioni DISPONIBILI e pendenze
@@ -215,13 +304,15 @@ public class PosizioneDebitoriaService {
                             + posizione.getCodDocumento() + "] per questa applicazione e questo dominio");
         }
         ValidatorePosizioneDebitoria.valida(posizione);
+        validaScadenzeRispettoAllaPubblicazione(posizione);
+        validaNuovaDataPubblicazione(posizione.getDataPubblicazione(), null, false);
         assegnaIndici(posizione);
 
         OffsetDateTime adesso = OffsetDateTime.now(clock);
 
         posizione.setDataCreazione(adesso);
         posizione.setDataUltimoAggiornamento(adesso);
-        posizione.setDataUltimaModificaAca(adesso);
+        posizione.setDataUltimaModificaAca(istanteModificaAca(posizione, adesso));
 
         for (OpzionePagamento opzione : posizione.getOpzioniPagamento()) {
             if (opzione.getIdOpzionePagamento() == null) {
@@ -236,7 +327,7 @@ public class PosizioneDebitoriaService {
             for (Pendenza pendenza : opzione.getPendenze()) {
                 pendenza.setDataCreazione(adesso);
                 pendenza.setDataUltimoAggiornamento(adesso);
-                pendenza.setDataUltimaModificaAca(adesso);
+                pendenza.setDataUltimaModificaAca(istanteModificaAca(posizione, adesso));
                 // IUV/NAV sono univoci per dominio, non globalmente (vedi
                 // verificaNumeroAvvisoNonDuplicato, controllo applicativo — nessun vincolo DB
                 // li copre): la pendenza deve portare lo stesso dominio della posizione per
@@ -258,8 +349,6 @@ public class PosizioneDebitoriaService {
                 assegnaIdentificativiPagamento(posizione, pendenza);
             }
         }
-
-        assegnaOValidaNavNotifica(posizione);
 
         try {
             // saveAndFlush, non save: con id generato da
@@ -345,7 +434,7 @@ public class PosizioneDebitoriaService {
     }
 
     /**
-     * Assegna {@code ordine} (0-based, sui soggetti) e {@code numeroRata} (1-based, sulle
+     * Assegna {@code posizione} (0-based, sui debitori) e {@code numeroRata} (1-based, sulle
      * pendenze di ciascuna opzione) dalla posizione nelle rispettive liste. Sovrascrive
      * sempre, anche se il chiamante li aveva gia' valorizzati: nessuno dei due e'
      * scrivibile in API (per {@code numeroRata} lo YAML lo dice esplicitamente), quindi
@@ -354,8 +443,8 @@ public class PosizioneDebitoriaService {
      */
     private void assegnaIndici(PosizioneDebitoria posizione) {
         int ordine = 0;
-        for (SoggettoDebitore soggetto : posizione.getSoggettiDebitori()) {
-            soggetto.setOrdine(ordine++);
+        for (PdDebitore pdDebitore : posizione.getPdDebitori()) {
+            pdDebitore.setPosizione(ordine++);
         }
         for (OpzionePagamento opzione : posizione.getOpzioniPagamento()) {
             int numeroRata = 1;
@@ -390,6 +479,7 @@ public class PosizioneDebitoriaService {
                             + "] senza il numeroAvviso corrispondente: fornire entrambi, oppure solo il"
                             + " numeroAvviso (lo iuv viene ricavato automaticamente)");
         }
+        ValidatorePosizioneDebitoria.validaNotificaSend(pendenza);
     }
 
     /**
@@ -422,7 +512,7 @@ public class PosizioneDebitoriaService {
             throw new ValidazioneNonSuperataException(
                     "la pendenza [" + idPendenza + "] ha numeroAvviso [" + numeroAvviso
                             + "] gia' usato da un'altra pendenza dello stesso dominio ["
-                            + esistenti.get(0).getIdPendenza() + "]");
+                            + esistenti.get(0).getIdPendenza() + "]", CasoRifiuto.NUMERO_AVVISO_GIA_USATO);
         }
     }
 
@@ -462,61 +552,17 @@ public class PosizioneDebitoriaService {
                             + pendenza.getNumeroAvviso() + "] e nessun " + GeneratoreIuv.class.getSimpleName()
                             + " e' configurato nel contesto per ricavarne lo iuv");
         }
-        return generatore.convertiDaNumeroAvviso(posizione.getIdDominio(), pendenza.getNumeroAvviso());
-    }
-
-    /**
-     * Se {@link PosizioneDebitoria#getNavNotifica()} è già valorizzato, verifica che
-     * corrisponda al {@code numeroAvviso} di una pendenza della posizione (semantica
-     * dello YAML v3: "GovPay lo verifica e rifiuta la richiesta se non corrisponde a
-     * nessuna"). Se è assente e {@link PosizioneDebitoria#isNotificaSend()} è attivo, lo
-     * assegna automaticamente: alla pendenza dell'opzione {@code SOLUZIONE_UNICA} se
-     * presente, altrimenti alla rata 1 dell'unico {@code PIANO_RATEALE} (stessa
-     * semantica). Se nessuno dei due casi noti si applica (es. solo opzioni
-     * {@code SOLUZIONE_UNICA_ENTRO}/{@code OLTRE}) la creazione viene rifiutata: la regola
-     * non copre esplicitamente questo caso, e persistere {@code notificaSend} attivo con
-     * {@code navNotifica} nullo sarebbe una configurazione incompleta accettata in
-     * silenzio — meglio richiedere che il chiamante lo indichi esplicitamente.
-     */
-    private void assegnaOValidaNavNotifica(PosizioneDebitoria posizione) {
-        if (posizione.getNavNotifica() != null) {
-            boolean corrisponde = posizione.getOpzioniPagamento().stream()
-                    .flatMap(o -> o.getPendenze().stream())
-                    .anyMatch(p -> posizione.getNavNotifica().equals(p.getNumeroAvviso()));
-            if (!corrisponde) {
-                throw new ValidazioneNonSuperataException(
-                        "navNotifica [" + posizione.getNavNotifica()
-                                + "] non corrisponde al numeroAvviso di alcuna pendenza della posizione");
-            }
-            return;
+        try {
+            return generatore.convertiDaNumeroAvviso(posizione.getIdDominio(), pendenza.getNumeroAvviso());
+        } catch (IllegalArgumentException e) {
+            // numeroAvviso indicato dal chiamante e non valido per il dominio (check digit,
+            // AuxDigit, ...): un errore del chiamante, non un errore interno.
+            String messaggio = "numeroAvviso della pendenza [" + pendenza.getIdPendenza() + "] non valido: "
+                    + e.getMessage();
+            throw new ValidazioneNonSuperataException(messaggio, e instanceof ConCasoRifiuto conCaso
+                    ? conCaso.casoRifiuto().orElse(null)
+                    : null);
         }
-
-        if (!posizione.isNotificaSend()) {
-            return;
-        }
-
-        Optional<Pendenza> candidata = posizione.getOpzioniPagamento().stream()
-                .filter(o -> o.getTipologia() == TipologiaOpzionePagamento.SOLUZIONE_UNICA)
-                .flatMap(o -> o.getPendenze().stream())
-                .findFirst()
-                .or(() -> posizione.getOpzioniPagamento().stream()
-                        .filter(o -> o.getTipologia() == TipologiaOpzionePagamento.PIANO_RATEALE)
-                        .flatMap(o -> o.getPendenze().stream())
-                        .filter(p -> p.getNumeroRata() == 1)
-                        .findFirst());
-
-        if (candidata.isEmpty()) {
-            // Nessuna SOLUZIONE_UNICA ne' PIANO_RATEALE (es. solo ENTRO/OLTRE): la regola
-            // nota non copre questo caso. Meglio rifiutare esplicitamente e richiedere un
-            // navNotifica indicato dal chiamante che accettare in silenzio notificaSend
-            // attivo con navNotifica nullo — una configurazione incompleta persistita
-            // senza errore sarebbe peggio di un rifiuto.
-            throw new ValidazioneNonSuperataException(
-                    "notificaSend e' attivo ma non e' possibile assegnare automaticamente navNotifica "
-                            + "(nessuna opzione SOLUZIONE_UNICA o PIANO_RATEALE nella posizione): indicare "
-                            + "esplicitamente navNotifica");
-        }
-        posizione.setNavNotifica(candidata.get().getNumeroAvviso());
     }
 
     @Transactional(readOnly = true)
@@ -561,10 +607,10 @@ public class PosizioneDebitoriaService {
     /**
      * Legge una pendenza per chiave con il grafo che serve a chi la usa fuori transazione
      * (es. govpay-notify-batch per la sezione {@code pendenza} della ricevuta): voci,
-     * opzione di pagamento, posizione debitoria e soggetti debitori della posizione, tutti
+     * opzione di pagamento, posizione debitoria e debitori della posizione, tutti
      * gia' caricati e navigabili anche dopo la chiusura della sessione.
      *
-     * <p>Due query invece di una: voci e soggetti debitori sono entrambe {@code List} e non
+     * <p>Due query invece di una: voci e debitori sono entrambe {@code List} e non
      * possono stare nello stesso fetch join (vedi
      * {@link PendenzaRepository#findByIdConVociEOpzione}). La seconda query deve girare nella
      * stessa transazione della prima per riempire la stessa istanza della posizione: per
@@ -584,7 +630,7 @@ public class PosizioneDebitoriaService {
         Optional<Pendenza> pendenza = pendenzaRepository.findByIdConVociEOpzione(id);
         pendenza.map(Pendenza::getOpzionePagamento)
                 .map(OpzionePagamento::getPosizioneDebitoria)
-                .ifPresent(posizioneDebitoriaRepository::caricaSoggettiDebitori);
+                .ifPresent(posizioneDebitoriaRepository::caricaDebitori);
         return pendenza;
     }
 
@@ -596,23 +642,25 @@ public class PosizioneDebitoriaService {
      */
     public PosizioneDebitoria aggiorna(String idA2A, String idPosizioneDebitoria,
             AggiornamentoPosizioneDebitoria comando) {
+        bloccaPosizione(idA2A, idPosizioneDebitoria);
         PosizioneDebitoria posizione = trovaPerIdentificativoInterno(idA2A, idPosizioneDebitoria)
                 .orElseThrow(() -> new RisorsaNonTrovataException("nessuna posizione debitoria con "
                         + "idPosizioneDebitoria [" + idPosizioneDebitoria + "] per idA2A [" + idA2A + "]"));
 
+        LocalDate dataPubblicazioneSalvata = posizione.getDataPubblicazione();
         applicaAggiornamento(posizione, comando);
 
         ValidatorePosizioneDebitoria.valida(posizione);
-        assegnaOValidaNavNotifica(posizione);
+        validaScadenzeRispettoAllaPubblicazione(posizione);
+        if (comando.dataPubblicazione().presente()
+                && !Objects.equals(dataPubblicazioneSalvata, posizione.getDataPubblicazione())) {
+            validaNuovaDataPubblicazione(posizione.getDataPubblicazione(), dataPubblicazioneSalvata, true);
+        }
 
         OffsetDateTime adesso = OffsetDateTime.now(clock);
         posizione.setDataUltimoAggiornamento(adesso);
-        posizione.setDataUltimaModificaAca(adesso);
-        for (OpzionePagamento opzione : posizione.getOpzioniPagamento()) {
-            for (Pendenza pendenza : opzione.getPendenze()) {
-                pendenza.setDataUltimaModificaAca(adesso);
-            }
-        }
+        posizione.setDataUltimaModificaAca(istanteModificaAca(posizione, adesso));
+        marcaAcaPendenze(posizione, adesso);
 
         try {
             // saveAndFlush, non save — stesso motivo di crea()/aggiungiOpzionePagamento: da
@@ -637,32 +685,35 @@ public class PosizioneDebitoriaService {
             posizione.setDescrizione(descrizione);
         }
         if (comando.dataPubblicazione().presente()) posizione.setDataPubblicazione(comando.dataPubblicazione().valore());
-        if (comando.notificaSend().presente()) {
-            if (comando.notificaSend().valore() == null) {
-                throw new ValidazioneNonSuperataException("'notificaSend' non puo' essere nullo");
-            }
-            posizione.setNotificaSend(comando.notificaSend().valore());
-        }
-        if (comando.navNotifica().presente()) posizione.setNavNotifica(comando.navNotifica().valore());
-        if (comando.soggettiDebitori().presente()) {
-            if (comando.soggettiDebitori().valore() == null || comando.soggettiDebitori().valore().isEmpty()) {
-                throw new ValidazioneNonSuperataException("la posizione debitoria deve avere almeno un soggetto debitore");
-            }
-            posizione.sostituisciSoggettiDebitori(comando.soggettiDebitori().valore().stream()
-                    .map(ApplicatoreComandi::soggettoDebitore).toList());
-        }
     }
 
     /**
-     * Aggiunge un'alternativa DISPONIBILE a una posizione senza opzioni ATTIVATE.
-     * Il comando contiene i soli dati di creazione. Dominio e applicazione delle
-     * pendenze sono assegnati dal servizio in base alla posizione proprietaria.
-     * <p>Gli identificativi vengono assegnati PRIMA di collegare la nuova opzione
+     * Aggiunge un'alternativa DISPONIBILE a ciascun debitore di una posizione senza opzioni
+     * ATTIVATE. Il comando porta un'opzione per debitore, abbinata tramite l'identificativo
+     * fiscale, e deve coprire tutti i debitori della posizione e nessun altro: ogni debitore
+     * ha NAV e pendenze propri, quindi le opzioni non possono essere copie. Il comando
+     * contiene i soli dati di creazione. Dominio e applicazione delle pendenze sono assegnati
+     * dal servizio in base alla posizione proprietaria.
+     * <p>Gli identificativi vengono assegnati PRIMA di collegare le nuove opzioni
      * all'aggregato gestito: le query di unicita possono provocare un autoflush JPA,
      * che non deve trovare entita parzialmente inizializzate.</p>
+     *
+     * @return le nuove opzioni, nello stesso ordine dei debitori della posizione
      */
-    public OpzionePagamento aggiungiOpzionePagamento(String idA2A, String idPosizioneDebitoria,
-            DatiOpzionePagamento comando) {
+    public List<OpzionePagamento> aggiungiOpzionePagamento(String idA2A, String idPosizioneDebitoria,
+            List<DatiOpzionePagamentoDebitore> comando) {
+        return aggiungiOpzionePagamento(idA2A, idPosizioneDebitoria, comando, ModificaCampo.invariato());
+    }
+
+    /**
+     * Come {@link #aggiungiOpzionePagamento(String, String, List)}, con in piu' la data di
+     * pubblicazione della posizione, applicata insieme alle nuove opzioni: le scadenze si validano
+     * contro la data finale e il divieto di una data futura su una posizione gia' pubblicata resta
+     * riferito alla data salvata.
+     */
+    public List<OpzionePagamento> aggiungiOpzionePagamento(String idA2A, String idPosizioneDebitoria,
+            List<DatiOpzionePagamentoDebitore> comando, ModificaCampo<LocalDate> dataPubblicazione) {
+        bloccaPosizione(idA2A, idPosizioneDebitoria);
         PosizioneDebitoria posizione = trovaPerIdentificativoInterno(idA2A, idPosizioneDebitoria)
                 .orElseThrow(() -> new RisorsaNonTrovataException("nessuna posizione debitoria con "
                         + "idPosizioneDebitoria [" + idPosizioneDebitoria + "] per idA2A [" + idA2A + "]"));
@@ -682,50 +733,53 @@ public class PosizioneDebitoriaService {
                     + "possibile aggiungere alternative");
         }
 
-        OpzionePagamento nuovaOpzione = ApplicatoreComandi.opzionePagamento(comando);
+        Map<String, DatiOpzionePagamento> perDebitore = new HashMap<>();
+        for (DatiOpzionePagamentoDebitore dati : comando) {
+            if (perDebitore.put(dati.identificativoDebitore(), dati.opzionePagamento()) != null) {
+                throw new ValidazioneNonSuperataException("piu' opzioni indicate per il debitore ["
+                        + dati.identificativoDebitore() + "]");
+            }
+        }
+        Set<String> identificativiPosizione = posizione.getPdDebitori().stream()
+                .map(d -> d.getDebitore().getIdentificativo()).collect(Collectors.toSet());
+        if (!perDebitore.keySet().equals(identificativiPosizione)) {
+            throw new ValidazioneNonSuperataException("il comando deve indicare un'opzione per ciascun debitore "
+                    + "della posizione e nessun altro: debitori della posizione " + identificativiPosizione
+                    + ", debitori indicati " + perDebitore.keySet());
+        }
 
         OffsetDateTime adesso = OffsetDateTime.now(clock);
-
-        if (nuovaOpzione.getIdOpzionePagamento() == null) {
-            nuovaOpzione.setIdOpzionePagamento(UUID.randomUUID());
-        }
-        if (nuovaOpzione.getStato() == null) {
-            nuovaOpzione.setStato(StatoOpzionePagamento.DISPONIBILE);
-        }
-        nuovaOpzione.setDataCreazione(adesso);
-        nuovaOpzione.setDataUltimoAggiornamento(adesso);
-
-        int numeroRata = 1;
-        for (Pendenza pendenza : nuovaOpzione.getPendenze()) {
-            pendenza.setNumeroRata(numeroRata++);
-            pendenza.setDataCreazione(adesso);
-            pendenza.setDataUltimoAggiornamento(adesso);
-            pendenza.setDataUltimaModificaAca(adesso);
-            // Stesso principio di crea(): IUV/NAV sono univoci per dominio, la pendenza deve
-            // portare lo stesso dominio della posizione.
-            pendenza.setIdDominio(posizione.getIdDominio());
-                pendenza.setIdApplicazione(posizione.getIdApplicazione());
-
-            int indice = 1;
-            for (VocePendenza voce : pendenza.getVoci()) {
-                voce.setIndice(indice++);
-                if (voce.getIdDominio() == null) {
-                    voce.setIdDominio(posizione.getIdDominio());
-                }
-            }
-
-            // Ancora una pendenza autonoma, non collegata a "posizione" (entita' gestita):
-            // vedi Javadoc del metodo sul perche' l'ordine e' importante.
-            verificaIdPendenzaNonDuplicato(posizione, pendenza);
-            assegnaIdentificativiPagamento(posizione, pendenza);
+        List<OpzionePagamento> nuoveOpzioni = new ArrayList<>();
+        List<PdDebitore> destinatari = new ArrayList<>();
+        for (PdDebitore pdDebitore : posizione.getPdDebitori()) {
+            OpzionePagamento nuovaOpzione = ApplicatoreComandi.opzionePagamento(
+                    perDebitore.get(pdDebitore.getDebitore().getIdentificativo()));
+            preparaNuovaOpzione(posizione, nuovaOpzione, adesso);
+            nuoveOpzioni.add(nuovaOpzione);
+            destinatari.add(pdDebitore);
         }
 
-        posizione.addOpzionePagamento(nuovaOpzione);
+        for (int i = 0; i < nuoveOpzioni.size(); i++) {
+            destinatari.get(i).addOpzionePagamento(nuoveOpzioni.get(i));
+        }
 
+        LocalDate dataPubblicazioneSalvata = posizione.getDataPubblicazione();
+        if (dataPubblicazione.presente()) {
+            posizione.setDataPubblicazione(dataPubblicazione.valore());
+        }
         ValidatorePosizioneDebitoria.valida(posizione);
+        validaScadenzeRispettoAllaPubblicazione(posizione);
+        boolean dataCambiata = dataPubblicazione.presente()
+                && !Objects.equals(dataPubblicazioneSalvata, posizione.getDataPubblicazione());
+        if (dataCambiata) {
+            validaNuovaDataPubblicazione(posizione.getDataPubblicazione(), dataPubblicazioneSalvata, true);
+        }
 
         posizione.setDataUltimoAggiornamento(adesso);
-        posizione.setDataUltimaModificaAca(adesso);
+        posizione.setDataUltimaModificaAca(istanteModificaAca(posizione, adesso));
+        if (dataCambiata) {
+            marcaAcaPendenze(posizione, adesso);
+        }
 
         try {
             // saveAndFlush, non save — stessa ragione di crea() (intercettare qui la
@@ -743,11 +797,215 @@ public class PosizioneDebitoriaService {
         } catch (DataIntegrityViolationException e) {
             if (violaVincolo(e, VINCOLO_UNICITA_ID_PENDENZA)) {
                 throw new RisorsaGiaEsistenteException(
-                        "la nuova opzione ha una pendenza con idPendenza gia' usato da questa applicazione");
+                        "una nuova opzione ha una pendenza con idPendenza gia' usato da questa applicazione");
             }
             throw e;
         }
-        return nuovaOpzione;
+        return nuoveOpzioni;
+    }
+
+    // ── Debitori di una posizione esistente ──────────────────────────────────
+
+    private PosizioneDebitoria trovaPosizione(String idA2A, String idPosizioneDebitoria) {
+        return trovaPerIdentificativoInterno(idA2A, idPosizioneDebitoria)
+                .orElseThrow(() -> new RisorsaNonTrovataException("nessuna posizione debitoria con "
+                        + "idPosizioneDebitoria [" + idPosizioneDebitoria + "] per idA2A [" + idA2A + "]"));
+    }
+
+    private PdDebitore trovaDebitoreAttivo(PosizioneDebitoria posizione, String idPosizioneDebitoria,
+            String identificativoDebitore) {
+        return posizione.getPdDebitori().stream()
+                .filter(d -> d.getDebitore().getIdentificativo().equals(identificativoDebitore))
+                .findFirst()
+                .orElseThrow(() -> new RisorsaNonTrovataException("nessun debitore [" + identificativoDebitore
+                        + "] nella posizione debitoria [" + idPosizioneDebitoria + "]"));
+    }
+
+    private void salvaDebitori(PosizioneDebitoria posizione, String idPosizioneDebitoria) {
+        try {
+            posizioneDebitoriaRepository.saveAndFlush(posizione);
+        } catch (org.springframework.orm.ObjectOptimisticLockingFailureException e) {
+            throw new ModificaConcorrenteException("la posizione debitoria [" + idPosizioneDebitoria
+                    + "] e' stata modificata concorrentemente: riprovare");
+        } catch (DataIntegrityViolationException e) {
+            if (violaVincolo(e, VINCOLO_UNICITA_ID_PENDENZA)) {
+                throw new RisorsaGiaEsistenteException(
+                        "una pendenza ha un idPendenza gia' usato da questa applicazione");
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Aggiunge un debitore, con le sue opzioni di pagamento, a una posizione esistente. Stesse
+     * validazioni della creazione: almeno un'opzione, identificativo univoco tra i debitori
+     * attivi. Rifiutata se la posizione ha gia' un'opzione
+     * {@code ATTIVATA}: le nuove opzioni sarebbero alternative mai passate dall'annullamento
+     * automatico, come per {@link #aggiungiOpzionePagamento}. La corrispondenza con le opzioni
+     * degli altri debitori non e' verificata.
+     *
+     * @return il debitore aggiunto
+     */
+    public PdDebitore aggiungiDebitore(String idA2A, String idPosizioneDebitoria, DatiPdDebitore comando) {
+        bloccaPosizione(idA2A, idPosizioneDebitoria);
+        PosizioneDebitoria posizione = trovaPosizione(idA2A, idPosizioneDebitoria);
+        if (posizione.getOpzioniPagamento().stream().anyMatch(o -> o.getStato() == StatoOpzionePagamento.ATTIVATA)) {
+            throw new TransizioneStatoNonAmmessaException("la posizione debitoria [" + idPosizioneDebitoria
+                    + "] ha gia' un'opzione di pagamento ATTIVATA (pagamento gia' eseguito): non e' piu' "
+                    + "possibile aggiungere un debitore");
+        }
+
+        OffsetDateTime adesso = OffsetDateTime.now(clock);
+        PdDebitore nuovo = ApplicatoreComandi.pdDebitore(comando);
+        for (OpzionePagamento opzione : nuovo.getOpzioniPagamento()) {
+            preparaNuovaOpzione(posizione, opzione, adesso);
+        }
+        nuovo.setPosizione(posizione.getPdDebitoriInclusiRimossi().stream()
+                .mapToInt(PdDebitore::getPosizione).max().orElse(-1) + 1);
+        posizione.addPdDebitore(nuovo);
+
+        ValidatorePosizioneDebitoria.valida(posizione);
+        validaScadenzeRispettoAllaPubblicazione(posizione);
+
+        posizione.setDataUltimoAggiornamento(adesso);
+        posizione.setDataUltimaModificaAca(istanteModificaAca(posizione, adesso));
+        salvaDebitori(posizione, idPosizioneDebitoria);
+        return nuovo;
+    }
+
+    /**
+     * Modifica anagrafica e notifica SEND di un debitore attivo, identificato dal suo
+     * {@code identificativo}. {@code tipo} e {@code identificativo} sono modificabili; il nuovo
+     * identificativo deve restare univoco tra i debitori attivi della posizione. La posizione e
+     * le pendenze del debitore sono marcate per ACA.
+     *
+     * @return il debitore modificato
+     */
+    public PdDebitore aggiornaDebitore(String idA2A, String idPosizioneDebitoria, String identificativoDebitore,
+            DatiAggiornamentoDebitore comando) {
+        bloccaPosizione(idA2A, idPosizioneDebitoria);
+        PosizioneDebitoria posizione = trovaPosizione(idA2A, idPosizioneDebitoria);
+        PdDebitore pdDebitore = trovaDebitoreAttivo(posizione, idPosizioneDebitoria, identificativoDebitore);
+        it.govpay.pendenze.entity.Debitore debitore = pdDebitore.getDebitore();
+
+        if (comando.tipo().presente()) {
+            if (comando.tipo().valore() == null) {
+                throw new ValidazioneNonSuperataException("'tipo' del debitore non puo' essere azzerato");
+            }
+            debitore.setTipo(comando.tipo().valore());
+        }
+        if (comando.identificativo().presente()) {
+            String nuovo = comando.identificativo().valore();
+            if (nuovo == null || nuovo.isBlank() || nuovo.length() > 35) {
+                throw new ValidazioneNonSuperataException(
+                        "'identificativo' del debitore deve contenere da 1 a 35 caratteri");
+            }
+            debitore.setIdentificativo(nuovo);
+        }
+        if (comando.anagrafica().presente()) debitore.setAnagrafica(comando.anagrafica().valore());
+        if (comando.indirizzo().presente()) debitore.setIndirizzo(comando.indirizzo().valore());
+        if (comando.civico().presente()) debitore.setCivico(comando.civico().valore());
+        if (comando.cap().presente()) debitore.setCap(comando.cap().valore());
+        if (comando.localita().presente()) debitore.setLocalita(comando.localita().valore());
+        if (comando.provincia().presente()) debitore.setProvincia(comando.provincia().valore());
+        if (comando.nazione().presente()) debitore.setNazione(comando.nazione().valore());
+        if (comando.email().presente()) debitore.setEmail(comando.email().valore());
+        if (comando.cellulare().presente()) debitore.setCellulare(comando.cellulare().valore());
+
+        ValidatorePosizioneDebitoria.valida(posizione);
+
+        OffsetDateTime adesso = OffsetDateTime.now(clock);
+        posizione.setDataUltimoAggiornamento(adesso);
+        posizione.setDataUltimaModificaAca(istanteModificaAca(posizione, adesso));
+        for (OpzionePagamento opzione : pdDebitore.getOpzioniPagamento()) {
+            for (Pendenza pendenza : opzione.getPendenze()) {
+                pendenza.setDataUltimaModificaAca(istanteModificaAca(posizione, adesso));
+            }
+        }
+        salvaDebitori(posizione, idPosizioneDebitoria);
+        return pdDebitore;
+    }
+
+    /**
+     * Rimozione logica di un debitore: le sue opzioni diventano {@code ANNULLATA}, le sue
+     * pendenze {@code ANNULLATO}, e il debitore e' marcato rimosso (ignorato da letture e
+     * ricerche). Nessuna eliminazione fisica: {@code idPendenza} e {@code numeroAvviso} delle sue
+     * pendenze restano occupati. La posizione e le pendenze sono marcate per ACA.
+     *
+     * @throws TransizioneStatoNonAmmessaException se e' l'unico debitore attivo, o se la
+     *         posizione ha un'opzione {@code ATTIVATA} o una pendenza eseguita
+     */
+    public void rimuoviDebitore(String idA2A, String idPosizioneDebitoria, String identificativoDebitore) {
+        bloccaPosizione(idA2A, idPosizioneDebitoria);
+        PosizioneDebitoria posizione = trovaPosizione(idA2A, idPosizioneDebitoria);
+        PdDebitore pdDebitore = trovaDebitoreAttivo(posizione, idPosizioneDebitoria, identificativoDebitore);
+
+        if (posizione.getPdDebitori().size() < 2) {
+            throw new TransizioneStatoNonAmmessaException("il debitore [" + identificativoDebitore
+                    + "] e' l'unico della posizione debitoria [" + idPosizioneDebitoria + "]: non si puo' rimuovere");
+        }
+        boolean pagata = posizione.getOpzioniPagamento().stream()
+                .anyMatch(o -> o.getStato() == StatoOpzionePagamento.ATTIVATA
+                        || o.getPendenze().stream().anyMatch(PosizioneDebitoriaService::pendenzaEseguita));
+        if (pagata) {
+            throw new TransizioneStatoNonAmmessaException("la posizione debitoria [" + idPosizioneDebitoria
+                    + "] ha gia' un pagamento registrato (opzione ATTIVATA o pendenza eseguita): non si puo' "
+                    + "rimuovere un debitore");
+        }
+        incrementaVersione(posizione);
+
+        OffsetDateTime adesso = OffsetDateTime.now(clock);
+        for (OpzionePagamento opzione : pdDebitore.getOpzioniPagamento()) {
+            opzione.setStato(StatoOpzionePagamento.ANNULLATA);
+            opzione.setDataUltimoAggiornamento(adesso);
+            marcaModificaAca(opzione, adesso);
+            cascataStatoPendenze(opzione, StatoPendenza.ANNULLATO, adesso);
+        }
+        pdDebitore.setDataRimozione(adesso);
+
+        ValidatorePosizioneDebitoria.validaStati(posizione);
+
+        posizione.setDataUltimoAggiornamento(adesso);
+        posizione.setDataUltimaModificaAca(istanteModificaAca(posizione, adesso));
+        salvaDebitori(posizione, idPosizioneDebitoria);
+    }
+
+    /** Valorizza id, stato, date e identificativi di una nuova opzione e delle sue pendenze. */
+    private void preparaNuovaOpzione(PosizioneDebitoria posizione, OpzionePagamento nuovaOpzione,
+            OffsetDateTime adesso) {
+        if (nuovaOpzione.getIdOpzionePagamento() == null) {
+            nuovaOpzione.setIdOpzionePagamento(UUID.randomUUID());
+        }
+        if (nuovaOpzione.getStato() == null) {
+            nuovaOpzione.setStato(StatoOpzionePagamento.DISPONIBILE);
+        }
+        nuovaOpzione.setDataCreazione(adesso);
+        nuovaOpzione.setDataUltimoAggiornamento(adesso);
+
+        int numeroRata = 1;
+        for (Pendenza pendenza : nuovaOpzione.getPendenze()) {
+            pendenza.setNumeroRata(numeroRata++);
+            pendenza.setDataCreazione(adesso);
+            pendenza.setDataUltimoAggiornamento(adesso);
+            pendenza.setDataUltimaModificaAca(istanteModificaAca(posizione, adesso));
+            // Stesso principio di crea(): IUV/NAV sono univoci per dominio, la pendenza deve
+            // portare lo stesso dominio della posizione.
+            pendenza.setIdDominio(posizione.getIdDominio());
+            pendenza.setIdApplicazione(posizione.getIdApplicazione());
+
+            int indice = 1;
+            for (VocePendenza voce : pendenza.getVoci()) {
+                voce.setIndice(indice++);
+                if (voce.getIdDominio() == null) {
+                    voce.setIdDominio(posizione.getIdDominio());
+                }
+            }
+
+            // Ancora una pendenza autonoma, non collegata a "posizione" (entita' gestita):
+            // vedi Javadoc del metodo sul perche' l'ordine e' importante.
+            verificaIdPendenzaNonDuplicato(posizione, pendenza);
+            assegnaIdentificativiPagamento(posizione, pendenza);
+        }
     }
 
     /**
@@ -758,6 +1016,18 @@ public class PosizioneDebitoriaService {
      */
     public Pendenza aggiungiPendenza(String idA2A, String idPosizioneDebitoria, UUID idOpzionePagamento,
             DatiPendenza comando) {
+        return aggiungiPendenza(idA2A, idPosizioneDebitoria, idOpzionePagamento, comando, ModificaCampo.invariato());
+    }
+
+    /**
+     * Come {@link #aggiungiPendenza(String, String, UUID, DatiPendenza)}, con in piu' la data di
+     * pubblicazione della posizione, applicata insieme alla nuova pendenza: le scadenze si validano
+     * contro la data finale e il divieto di una data futura su una posizione gia' pubblicata resta
+     * riferito alla data salvata.
+     */
+    public Pendenza aggiungiPendenza(String idA2A, String idPosizioneDebitoria, UUID idOpzionePagamento,
+            DatiPendenza comando, ModificaCampo<LocalDate> dataPubblicazione) {
+        bloccaPosizioneDellOpzione(idOpzionePagamento);
         OpzionePagamento opzione = trovaOpzionePagamento(idOpzionePagamento);
         PosizioneDebitoria posizione = opzione.getPosizioneDebitoria();
         if (!appartiene(posizione, idA2A, idPosizioneDebitoria)) {
@@ -776,7 +1046,7 @@ public class PosizioneDebitoriaService {
         nuovaPendenza.setNumeroRata(numeroRata);
         nuovaPendenza.setDataCreazione(adesso);
         nuovaPendenza.setDataUltimoAggiornamento(adesso);
-        nuovaPendenza.setDataUltimaModificaAca(adesso);
+        nuovaPendenza.setDataUltimaModificaAca(istanteModificaAca(posizione, adesso));
         // Stesso principio di crea()/aggiungiOpzionePagamento: IUV/NAV sono univoci per
         // dominio, la pendenza deve portare lo stesso dominio della posizione.
         nuovaPendenza.setIdDominio(posizione.getIdDominio());
@@ -797,10 +1067,23 @@ public class PosizioneDebitoriaService {
 
         opzione.addPendenza(nuovaPendenza);
 
+        LocalDate dataPubblicazioneSalvata = posizione.getDataPubblicazione();
+        if (dataPubblicazione.presente()) {
+            posizione.setDataPubblicazione(dataPubblicazione.valore());
+        }
         ValidatorePosizioneDebitoria.valida(posizione);
+        validaScadenzeRispettoAllaPubblicazione(posizione);
+        boolean dataCambiata = dataPubblicazione.presente()
+                && !Objects.equals(dataPubblicazioneSalvata, posizione.getDataPubblicazione());
+        if (dataCambiata) {
+            validaNuovaDataPubblicazione(posizione.getDataPubblicazione(), dataPubblicazioneSalvata, true);
+        }
 
         posizione.setDataUltimoAggiornamento(adesso);
-        posizione.setDataUltimaModificaAca(adesso);
+        posizione.setDataUltimaModificaAca(istanteModificaAca(posizione, adesso));
+        if (dataCambiata) {
+            marcaAcaPendenze(posizione, adesso);
+        }
         opzione.setDataUltimoAggiornamento(adesso);
 
         try {
@@ -821,8 +1104,8 @@ public class PosizioneDebitoriaService {
     /**
      * Ricerca per debitore ({@code GET /posizioni-debitorie/{idA2A}} dello YAML v3):
      * {@code idDebitore} e' l'unico criterio di ricerca ammesso, oltre a {@code idA2A}. Trova
-     * la posizione se l'identificativo corrisponde a qualunque soggetto in
-     * {@code soggettiDebitori}, non solo al primo.
+     * la posizione se l'identificativo corrisponde a qualunque debitore in
+     * {@code pdDebitori}, non solo al primo.
      *
      * @param idA2A      identificativo del gestionale responsabile
      * @param idDebitore identificativo (codice fiscale/partita IVA) di un soggetto debitore
@@ -836,7 +1119,7 @@ public class PosizioneDebitoriaService {
         if (idApplicazione.isEmpty()) {
             return new PaginaRisultati<>(List.of(), pageable.getOffset(), pageable.getPageSize(), 0);
         }
-        return paginaDa(posizioneDebitoriaRepository.findDistinctByIdApplicazioneAndSoggettiDebitori_Identificativo(
+        return paginaDa(posizioneDebitoriaRepository.findDistinctByIdApplicazioneAndPdDebitori_Debitore_Identificativo(
                 idApplicazione.get(), idDebitore, pageable), pageable);
     }
 
@@ -901,7 +1184,7 @@ public class PosizioneDebitoriaService {
         Pageable pageablePiuUno = OffsetPageRequest.of(pageable.getOffset(), pageable.getPageSize() + 1,
                 pageable.getSort());
         List<PosizioneDebitoria> grezzi = posizioneDebitoriaRepository
-                .findAllDistinctByIdApplicazioneAndSoggettiDebitori_Identificativo(idApplicazione.get(), idDebitore,
+                .findAllDistinctByIdApplicazioneAndPdDebitori_Debitore_Identificativo(idApplicazione.get(), idDebitore,
                         pageablePiuUno);
         return PaginaSenzaConteggio.daRisultatiGrezzi(grezzi, pageable.getPageSize());
     }
@@ -909,7 +1192,7 @@ public class PosizioneDebitoriaService {
     /**
      * Paginazione a cursore (keyset) per le posizioni debitorie di un debitore, ordinamento
      * fisso {@code dataCreazione DESC, id DESC} — vedi Javadoc di
-     * {@link PosizioneDebitoriaRepository#findByIdApplicazioneAndSoggettiDebitori_IdentificativoDaCursore}.
+     * {@link PosizioneDebitoriaRepository#findByIdApplicazioneAndPdDebitori_Debitore_IdentificativoDaCursore}.
      *
      * @param cursorDataCreazione {@code dataCreazione} dell'ultimo elemento della pagina
      *                            precedente, o {@code null} alla prima pagina
@@ -924,7 +1207,7 @@ public class PosizioneDebitoriaService {
             return new PaginaSenzaConteggio<>(List.of(), false);
         }
         List<PosizioneDebitoria> grezzi = posizioneDebitoriaRepository
-                .findByIdApplicazioneAndSoggettiDebitori_IdentificativoDaCursore(idApplicazione.get(), idDebitore,
+                .findByIdApplicazioneAndPdDebitori_Debitore_IdentificativoDaCursore(idApplicazione.get(), idDebitore,
                         cursorDataCreazione, cursorId, OffsetPageRequest.of(0, limit + 1));
         return PaginaSenzaConteggio.daRisultatiGrezzi(grezzi, limit);
     }
@@ -998,7 +1281,8 @@ public class PosizioneDebitoriaService {
         Page<Pendenza> pagina = pendenzaRepository.cercaFiltrate(idApplicazioneOpt.get(), filtri.idDominio(),
                 filtri.idDebitore(), filtri.direzione(), filtri.divisione(), filtri.dataDa(), filtri.dataA(),
                 filtri.statoVersamento(), filtri.statoVersamentoAlternativo(), filtri.statoPagamento(),
-                filtri.scaduta(), inizioGiornoCorrente(), filtri.escludiSpontaneiNonEseguiti(), pageable);
+                filtri.scaduta(), inizioGiornoCorrente(), filtri.escludiSpontaneiNonEseguiti(),
+                filtri.nonPubblicata(), LocalDate.now(clock), pageable);
         return paginaDa(pagina, pageable);
     }
 
@@ -1017,7 +1301,7 @@ public class PosizioneDebitoriaService {
                 filtri.idDominio(), filtri.idDebitore(), filtri.direzione(), filtri.divisione(), filtri.dataDa(),
                 filtri.dataA(), filtri.statoVersamento(), filtri.statoVersamentoAlternativo(),
                 filtri.statoPagamento(), filtri.scaduta(), inizioGiornoCorrente(),
-                filtri.escludiSpontaneiNonEseguiti(), pageablePiuUno);
+                filtri.escludiSpontaneiNonEseguiti(), filtri.nonPubblicata(), LocalDate.now(clock), pageablePiuUno);
         return PaginaSenzaConteggio.daRisultatiGrezzi(grezzi, pageable.getPageSize());
     }
 
@@ -1079,7 +1363,7 @@ public class PosizioneDebitoriaService {
      * evento di errore). {@link #registraEsitoPendenza} e' volutamente il percorso minimo
      * (vedi il suo Javadoc) e non implementa ancora questa strategia di retry.</p>
      *
-     * <p><b>Lock esplicito sulla posizione</b>: {@code LockModeType.OPTIMISTIC_FORCE_INCREMENT} su
+     * <p><b>Lock esplicito sulla posizione</b>: {@code LockModeType.PESSIMISTIC_FORCE_INCREMENT} su
      * {@code opzione.getPosizioneDebitoria()} forza l'incremento di
      * {@link PosizioneDebitoria#getVersione()} a questo commit, indipendentemente da quali
      * campi propri della posizione vengano toccati. Senza questa richiesta esplicita,
@@ -1104,7 +1388,7 @@ public class PosizioneDebitoriaService {
                             + opzione.getStato() + "): non puo' essere attivata");
         }
         verificaAlmenoUnaPendenzaEseguita(opzione, idOpzionePagamento);
-        entityManager.lock(opzione.getPosizioneDebitoria(), LockModeType.OPTIMISTIC_FORCE_INCREMENT);
+        incrementaVersione(opzione.getPosizioneDebitoria());
 
         OffsetDateTime adesso = OffsetDateTime.now(clock);
         opzione.setStato(StatoOpzionePagamento.ATTIVATA);
@@ -1113,7 +1397,7 @@ public class PosizioneDebitoriaService {
 
         for (OpzionePagamento altra : opzione.getPosizioneDebitoria().getOpzioniPagamento()) {
             if (!altra.getId().equals(opzione.getId()) && altra.getStato() == StatoOpzionePagamento.DISPONIBILE) {
-                verificaNessunaPendenzaEseguita(altra, altra.getIdOpzionePagamento(), "annullata");
+                verificaNessunaPendenzaEseguita(altra, altra.getIdOpzionePagamento(), "annullata", null);
                 altra.setStato(StatoOpzionePagamento.ANNULLATA);
                 altra.setDataUltimoAggiornamento(adesso);
                 marcaModificaAca(altra, adesso);
@@ -1169,14 +1453,15 @@ public class PosizioneDebitoriaService {
         if (opzione.getStato() == StatoOpzionePagamento.ATTIVATA) {
             throw new TransizioneStatoNonAmmessaException(
                     "l'opzione di pagamento [" + idOpzionePagamento
-                            + "] e' ATTIVATA: corrisponde a un pagamento gia' eseguito, non puo' essere annullata");
+                            + "] e' ATTIVATA: corrisponde a un pagamento gia' eseguito, non puo' essere annullata",
+                    CasoRifiuto.STATO_NON_ANNULLABILE);
         }
         if (opzione.getStato() == StatoOpzionePagamento.ANNULLATA) {
             verificaTutteLePendenzeNelloStato(opzione, StatoPendenza.ANNULLATO, idOpzionePagamento, "annullata");
             return opzione;
         }
-        verificaNessunaPendenzaEseguita(opzione, idOpzionePagamento, "annullata");
-        entityManager.lock(opzione.getPosizioneDebitoria(), LockModeType.OPTIMISTIC_FORCE_INCREMENT);
+        verificaNessunaPendenzaEseguita(opzione, idOpzionePagamento, "annullata", CasoRifiuto.STATO_NON_ANNULLABILE);
+        incrementaVersione(opzione.getPosizioneDebitoria());
 
         OffsetDateTime adesso = OffsetDateTime.now(clock);
         opzione.setStato(StatoOpzionePagamento.ANNULLATA);
@@ -1222,19 +1507,25 @@ public class PosizioneDebitoriaService {
     private OpzionePagamento ripristina(UUID idOpzionePagamento) {
         OpzionePagamento opzione = trovaOpzionePagamento(idOpzionePagamento);
 
+        if (opzione.getPdDebitore().isRimosso()) {
+            throw new TransizioneStatoNonAmmessaException(
+                    "l'opzione di pagamento [" + idOpzionePagamento + "] appartiene a un debitore rimosso: "
+                            + "non puo' essere ripristinata");
+        }
+
         if (opzione.getStato() == StatoOpzionePagamento.ATTIVATA) {
             throw new TransizioneStatoNonAmmessaException(
                     "l'opzione di pagamento [" + idOpzionePagamento
                             + "] e' ATTIVATA: corrisponde a un pagamento gia' eseguito, non puo' essere ripristinata");
         }
-        entityManager.lock(opzione.getPosizioneDebitoria(), LockModeType.OPTIMISTIC_FORCE_INCREMENT);
+        incrementaVersione(opzione.getPosizioneDebitoria());
         verificaNessunAltraOpzioneAttivata(opzione, idOpzionePagamento);
         if (opzione.getStato() == StatoOpzionePagamento.DISPONIBILE) {
             verificaTutteLePendenzeNelloStato(opzione, StatoPendenza.NON_ESEGUITO, idOpzionePagamento,
                     "ripristinata");
             return opzione;
         }
-        verificaNessunaPendenzaEseguita(opzione, idOpzionePagamento, "ripristinata");
+        verificaNessunaPendenzaEseguita(opzione, idOpzionePagamento, "ripristinata", null);
 
         OffsetDateTime adesso = OffsetDateTime.now(clock);
         opzione.setStato(StatoOpzionePagamento.DISPONIBILE);
@@ -1268,14 +1559,16 @@ public class PosizioneDebitoriaService {
      * altrimenti la cascata sulle pendenze la sovrascriverebbe silenziosamente.
      *
      * @param azione participio usato nel messaggio ("annullata"/"ripristinata")
+     * @param casoRifiuto caso identificato dall'eccezione, {@code null} se nessuno
      * @throws TransizioneStatoNonAmmessaException se almeno una pendenza e' eseguita
      */
-    private void verificaNessunaPendenzaEseguita(OpzionePagamento opzione, UUID idOpzionePagamento, String azione) {
+    private void verificaNessunaPendenzaEseguita(OpzionePagamento opzione, UUID idOpzionePagamento, String azione,
+            CasoRifiuto casoRifiuto) {
         boolean qualcunaEseguita = opzione.getPendenze().stream().anyMatch(PosizioneDebitoriaService::pendenzaEseguita);
         if (qualcunaEseguita) {
             throw new TransizioneStatoNonAmmessaException("l'opzione di pagamento [" + idOpzionePagamento
                     + "] ha almeno una pendenza in uno stato diverso da NON_ESEGUITO/ANNULLATO: non puo' essere "
-                    + azione + " senza sovrascrivere silenziosamente quel dato");
+                    + azione + " senza sovrascrivere silenziosamente quel dato", casoRifiuto);
         }
     }
 
@@ -1374,6 +1667,7 @@ public class PosizioneDebitoriaService {
      * @throws TransizioneStatoNonAmmessaException se l'opzione e' {@code ATTIVATA}
      */
     public OpzionePagamento annulla(String idA2A, String idPosizioneDebitoria, UUID idOpzionePagamento) {
+        bloccaPosizioneDellOpzione(idOpzionePagamento);
         OpzionePagamento opzione = trovaOpzionePagamento(idOpzionePagamento);
         PosizioneDebitoria posizione = opzione.getPosizioneDebitoria();
         if (!appartiene(posizione, idA2A, idPosizioneDebitoria)) {
@@ -1398,6 +1692,7 @@ public class PosizioneDebitoriaService {
      * @throws TransizioneStatoNonAmmessaException se l'opzione e' {@code ATTIVATA}
      */
     public OpzionePagamento ripristina(String idA2A, String idPosizioneDebitoria, UUID idOpzionePagamento) {
+        bloccaPosizioneDellOpzione(idOpzionePagamento);
         OpzionePagamento opzione = trovaOpzionePagamento(idOpzionePagamento);
         PosizioneDebitoria posizione = opzione.getPosizioneDebitoria();
         if (!appartiene(posizione, idA2A, idPosizioneDebitoria)) {
@@ -1487,6 +1782,7 @@ public class PosizioneDebitoriaService {
                     + "transizioni si gestiscono tramite annulla(UUID)/ripristina(UUID) sull'opzione, non "
                     + "registrando un falso esito sulla singola pendenza)");
         }
+        bloccaPosizioneDellaPendenza(idA2A, idPendenza);
         Pendenza pendenza = trovaPendenzaScrivibile(idA2A, idPendenza);
         OpzionePagamento opzione = pendenza.getOpzionePagamento();
         if (opzione.getStato() == StatoOpzionePagamento.ANNULLATA) {
@@ -1495,7 +1791,7 @@ public class PosizioneDebitoriaService {
                     + "esito di pagamento su di essa");
         }
 
-        entityManager.lock(opzione.getPosizioneDebitoria(), LockModeType.OPTIMISTIC_FORCE_INCREMENT);
+        incrementaVersione(opzione.getPosizioneDebitoria());
         OffsetDateTime adesso = OffsetDateTime.now(clock);
         pendenza.setStato(nuovoStato);
         pendenza.setDataUltimoAggiornamento(adesso);
@@ -1507,6 +1803,121 @@ public class PosizioneDebitoriaService {
         }
         ValidatorePosizioneDebitoria.validaStati(opzione.getPosizioneDebitoria());
         return pendenza;
+    }
+
+    /**
+     * Imposta la notifica SEND di un'opzione di pagamento: abilitazione e NAV di notifica. Le
+     * pendenza che porta la notifica (la prima dell'opzione) riceve i nuovi valori; se
+     * il suo stato SEND cambia, se
+     * {@code NON_ESEGUITO} o {@code ANNULLATO} e senza alcuna RPT, perdono {@code sendImportoTotale} e
+     * {@code sendDataAggiornamento}, cosi' la verifica successiva interroga di nuovo SEND.
+     * Restano invariate le pendenze pagate e quelle con una RPT (pagamento in corso).
+     *
+     * <p>Un campo non indicato resta quello salvato; con la notifica disabilitata il NAV non e'
+     * conservato.</p>
+     *
+     * @param idA2A                identificativo del gestionale responsabile
+     * @param idPosizioneDebitoria identificativo della posizione nel gestionale
+     * @param idOpzionePagamento   identificativo dell'opzione
+     * @param sendAbilitato        nuova abilitazione, o invariata
+     * @param sendNav              nuovo NAV di notifica, o invariato; {@code imposta(null)} lo azzera
+     * @return l'opzione aggiornata
+     * @throws RisorsaNonTrovataException          se l'opzione non appartiene alla posizione
+     * @throws TransizioneStatoNonAmmessaException se il debitore e' rimosso o una pendenza
+     *                                              dell'opzione non e' {@code NON_ESEGUITO}/{@code ANNULLATO}
+     * @throws ValidazioneNonSuperataException     se il NAV non e' valido
+     */
+    public OpzionePagamento aggiornaNotificaSend(String idA2A, String idPosizioneDebitoria,
+            UUID idOpzionePagamento, ModificaCampo<Boolean> sendAbilitato, ModificaCampo<String> sendNav) {
+        bloccaPosizioneDellOpzione(idOpzionePagamento);
+        OpzionePagamento opzione = trovaOpzionePagamento(idOpzionePagamento);
+        PosizioneDebitoria posizione = opzione.getPosizioneDebitoria();
+        if (!appartiene(posizione, idA2A, idPosizioneDebitoria)) {
+            throw new RisorsaNonTrovataException("nessuna opzione di pagamento [" + idOpzionePagamento
+                    + "] per idPosizioneDebitoria [" + idPosizioneDebitoria + "] e idA2A [" + idA2A + "]");
+        }
+        if (opzione.getPdDebitore().isRimosso()) {
+            throw new TransizioneStatoNonAmmessaException("l'opzione di pagamento [" + idOpzionePagamento
+                    + "] appartiene a un debitore rimosso: non puo' essere aggiornata");
+        }
+        for (Pendenza pendenza : opzione.getPendenze()) {
+            if (pendenza.getStato() != StatoPendenza.NON_ESEGUITO && pendenza.getStato() != StatoPendenza.ANNULLATO) {
+                throw new TransizioneStatoNonAmmessaException("la pendenza [" + pendenza.getIdPendenza() + "] e' "
+                        + pendenza.getStato() + ": la notifica SEND puo' essere aggiornata solo se le pendenze "
+                        + "dell'opzione sono NON_ESEGUITO o ANNULLATO");
+            }
+        }
+        if (sendAbilitato.presente() && sendAbilitato.valore() == null) {
+            throw new ValidazioneNonSuperataException("'sendAbilitato' non puo' essere azzerato");
+        }
+        boolean abilitato = sendAbilitato.presente() ? sendAbilitato.valore() : opzione.isSendAbilitato();
+        String nav = sendNav.presente() ? sendNav.valore() : opzione.getSendNav();
+        if (!abilitato && sendNav.presente() && sendNav.valore() != null) {
+            throw new ValidazioneNonSuperataException("'sendNav' e' ammesso solo con la notifica SEND abilitata",
+                    CasoRifiuto.NAV_SEND_SENZA_NOTIFICA);
+        }
+
+        Map<Pendenza, String> prima = new IdentityHashMap<>();
+        for (Pendenza pendenza : opzione.getPendenze()) {
+            prima.put(pendenza, statoNotificaSend(pendenza));
+        }
+        opzione.impostaNotificaSend(abilitato, abilitato ? nav : null);
+
+        OffsetDateTime adesso = OffsetDateTime.now(clock);
+        for (Pendenza pendenza : opzione.getPendenze()) {
+            ValidatorePosizioneDebitoria.validaNotificaSend(pendenza);
+            if (!statoNotificaSend(pendenza).equals(prima.get(pendenza))) {
+                invalidaQuotaSend(pendenza);
+                pendenza.setDataUltimoAggiornamento(adesso);
+            }
+        }
+        opzione.setDataUltimoAggiornamento(adesso);
+        posizione.setDataUltimoAggiornamento(adesso);
+        incrementaVersione(posizione);
+        return opzione;
+    }
+
+    private static String statoNotificaSend(Pendenza pendenza) {
+        return pendenza.isSendAbilitato() + "|" + pendenza.getSendNav();
+    }
+
+    /** Toglie la quota SEND dalla pendenza, salvo che abbia una RPT (pagamento in corso). */
+    private void invalidaQuotaSend(Pendenza pendenza) {
+        if (pendenza.getSendImportoTotale() != null && !rptRepository.existsByIdVersamento(pendenza.getId())) {
+            pendenza.setSendImportoTotale(null);
+            pendenza.setSendDataAggiornamento(null);
+        }
+    }
+
+    /**
+     * Imposta abilitazione e NAV di notifica SEND su una singola pendenza gestita nella
+     * transazione corrente, per chi scrive la pendenza direttamente (come la API v2): il NAV e'
+     * validato e, se lo stato SEND cambia, la quota gia' acquisita e' tolta, salvo una RPT in
+     * corso. Con la notifica disabilitata il NAV non e' conservato.
+     *
+     * @throws ValidazioneNonSuperataException se il NAV non e' valido, o se si abilita la notifica
+     *                                          su una pendenza che non e' la prima dell'opzione
+     */
+    public void impostaNotificaSendPendenza(Pendenza pendenza, boolean abilitato, String sendNav) {
+        if (pendenza.getOpzionePagamento() != null) {
+            blocca(Optional.ofNullable(pendenza.getOpzionePagamento().getPosizioneDebitoria().getId()));
+        }
+        if (abilitato) {
+            List<Pendenza> sorelle = pendenza.getOpzionePagamento() == null ? List.of()
+                    : pendenza.getOpzionePagamento().getPendenze();
+            if (!sorelle.isEmpty() && sorelle.get(0) != pendenza) {
+                throw new ValidazioneNonSuperataException("la notifica SEND puo' essere abilitata solo sulla "
+                        + "prima pendenza dell'opzione di pagamento: la pendenza [" + pendenza.getIdPendenza()
+                        + "] non lo e'");
+            }
+        }
+        String prima = statoNotificaSend(pendenza);
+        pendenza.setSendAbilitato(abilitato);
+        pendenza.setSendNav(abilitato ? sendNav : null);
+        ValidatorePosizioneDebitoria.validaNotificaSend(pendenza);
+        if (!statoNotificaSend(pendenza).equals(prima)) {
+            invalidaQuotaSend(pendenza);
+        }
     }
 
     /**
@@ -1563,6 +1974,7 @@ public class PosizioneDebitoriaService {
             throw new TransizioneStatoNonAmmessaException(
                     "descrizioneStato e' obbligatoria per questo metodo (motivo dell'anomalia)");
         }
+        bloccaPosizioneDellaPendenza(idA2A, idPendenza);
         Pendenza pendenza = trovaPendenzaScrivibile(idA2A, idPendenza);
         OpzionePagamento opzione = pendenza.getOpzionePagamento();
         if (opzione.getStato() != StatoOpzionePagamento.ANNULLATA) {
@@ -1571,7 +1983,7 @@ public class PosizioneDebitoriaService {
                     + "riservato al caso di una ricevuta su un'opzione gia' annullata da un canale concorrente");
         }
 
-        entityManager.lock(opzione.getPosizioneDebitoria(), LockModeType.OPTIMISTIC_FORCE_INCREMENT);
+        incrementaVersione(opzione.getPosizioneDebitoria());
         OffsetDateTime adesso = OffsetDateTime.now(clock);
         pendenza.setStato(nuovoStato);
         pendenza.setAnomalo(true);
@@ -1579,14 +1991,14 @@ public class PosizioneDebitoriaService {
         pendenza.setDataUltimoAggiornamento(adesso);
         // Solo questa pendenza, non l'intera opzione (a differenza di marcaModificaAca):
         // le sue "sorelle" non sono cambiate, l'opzione stessa resta ANNULLATA.
-        pendenza.setDataUltimaModificaAca(adesso);
+        pendenza.setDataUltimaModificaAca(istanteModificaAca(pendenza.getOpzionePagamento().getPosizioneDebitoria(), adesso));
         return pendenza;
     }
 
     /**
      * Registra l'importo delle spese di notifica SEND quantificato dal servizio di
-     * pagamento interrogando il connettore SEND del dominio (percorso automatico,
-     * {@code sendAbilitato} {@code true} sulla pendenza) — equivalente di
+     * pagamento interrogando il connettore SEND del dominio (con il
+     * {@code sendNav} della pendenza o, se assente, con il suo {@code numeroAvviso}) — equivalente di
      * {@code VersamentoUtils.aggiornaImportoSend} del legacy, ma qui separato dal calcolo
      * stesso: questa libreria si limita a persistere un valore gia' quantificato altrove
      * (il connettore SEND, la politica di retention e la chiamata al servizio restano di
@@ -1605,8 +2017,10 @@ public class PosizioneDebitoriaService {
      */
     public Pendenza registraImportoSend(String idA2A, String idPendenza, Double sendImportoTotale,
             OffsetDateTime sendDataAggiornamento) {
+        bloccaPosizioneDellaPendenza(idA2A, idPendenza);
         Pendenza pendenza = trovaPendenzaScrivibile(idA2A, idPendenza);
         ValidatorePosizioneDebitoria.validaStati(pendenza.getOpzionePagamento().getPosizioneDebitoria());
+        incrementaVersione(pendenza.getOpzionePagamento().getPosizioneDebitoria());
         pendenza.setSendImportoTotale(sendImportoTotale);
         pendenza.setSendDataAggiornamento(sendDataAggiornamento);
         return pendenza;
@@ -1631,6 +2045,7 @@ public class PosizioneDebitoriaService {
      */
     public PosizioneDebitoria segnalaAnomalia(Long idApplicazione, Long idDominio, String codDocumento,
             String descrizioneStato) {
+        bloccaPosizione(idApplicazione, idDominio, codDocumento);
         if (descrizioneStato == null || descrizioneStato.isBlank()) {
             throw new IllegalArgumentException("descrizioneStato e' obbligatoria per segnalare un'anomalia");
         }
@@ -1643,7 +2058,7 @@ public class PosizioneDebitoriaService {
         posizione.setAnomalo(true);
         posizione.setDescrizioneStato(descrizioneStato);
         posizione.setDataUltimoAggiornamento(adesso);
-        posizione.setDataUltimaModificaAca(adesso);
+        posizione.setDataUltimaModificaAca(istanteModificaAca(posizione, adesso));
         return posizione;
     }
 
@@ -1661,10 +2076,26 @@ public class PosizioneDebitoriaService {
      * l'intero aggregato e vengono aggiornate le marcature ACA.</p>
      */
     public Pendenza aggiornaPendenza(String idA2A, String idPendenza, AggiornamentoPendenza comando) {
+        return aggiornaPendenza(idA2A, idPendenza, comando, ModificaCampo.invariato());
+    }
+
+    /**
+     * Come {@link #aggiornaPendenza(String, String, AggiornamentoPendenza)}, con in piu' la data di
+     * pubblicazione della posizione, applicata insieme alla pendenza: le scadenze si validano
+     * contro la data finale, non contro quella salvata, mentre il divieto di una data futura su
+     * una posizione gia' pubblicata resta riferito alla data salvata.
+     */
+    public Pendenza aggiornaPendenza(String idA2A, String idPendenza, AggiornamentoPendenza comando,
+            ModificaCampo<LocalDate> dataPubblicazione) {
+        bloccaPosizioneDellaPendenza(idA2A, idPendenza);
         Pendenza pendenza = trovaPendenzaScrivibile(idA2A, idPendenza);
+        if (pendenza.getOpzionePagamento().getPdDebitore().isRimosso()) {
+            throw new TransizioneStatoNonAmmessaException("la pendenza [" + idPendenza
+                    + "] appartiene a un debitore rimosso: non puo' essere aggiornata");
+        }
         if (pendenza.getStato() != StatoPendenza.NON_ESEGUITO && pendenza.getStato() != StatoPendenza.ANNULLATO) {
             throw new TransizioneStatoNonAmmessaException("la pendenza [" + idPendenza + "] e' " + pendenza.getStato()
-                    + ": puo' essere aggiornata solo se NON_ESEGUITO o ANNULLATO");
+                    + ": puo' essere aggiornata solo se NON_ESEGUITO o ANNULLATO", CasoRifiuto.STATO_NON_AGGIORNABILE);
         }
         if (!Objects.equals(idPendenza, comando.idPendenza())) {
             throw new ValidazioneNonSuperataException("'idPendenza' nel body [" + comando.idPendenza()
@@ -1674,7 +2105,7 @@ public class PosizioneDebitoriaService {
         if (pendenza.getNumeroAvviso() != null && comando.numeroAvviso() != null
                 && !pendenza.getNumeroAvviso().equals(comando.numeroAvviso())) {
             throw new TransizioneStatoNonAmmessaException("'numeroAvviso' non puo' cambiare rispetto all'originale ["
-                    + pendenza.getNumeroAvviso() + "]");
+                    + pendenza.getNumeroAvviso() + "]", CasoRifiuto.NUMERO_AVVISO_MODIFICATO);
         }
         if (pendenza.getNumeroAvviso() == null && comando.numeroAvviso() != null) {
             verificaNumeroAvvisoNonDuplicato(posizione, idPendenza, comando.numeroAvviso());
@@ -1686,12 +2117,13 @@ public class PosizioneDebitoriaService {
         pendenza.setImporto(comando.importo());
         pendenza.setDataValidita(comando.dataValidita());
         pendenza.setDataScadenzaAvviso(comando.dataScadenzaAvviso());
-        pendenza.setCausaleVersamento(CausaleVersamentoCodec.encode(comando.causale()));
+        pendenza.setCausaleVersamento(comando.causale());
         if (pendenza.getNumeroAvviso() == null) {
             pendenza.setNumeroAvviso(comando.numeroAvviso());
         }
         pendenza.setDataUltimoAggiornamento(OffsetDateTime.now(clock));
-        aggiorna(idA2A, idPosizioneDebitoriaPubblica(posizione), AggiornamentoPosizioneDebitoria.nessunaModifica());
+        aggiorna(idA2A, idPosizioneDebitoriaPubblica(posizione),
+                new AggiornamentoPosizioneDebitoria(ModificaCampo.invariato(), dataPubblicazione));
         return pendenza;
     }
 
@@ -1731,7 +2163,8 @@ public class PosizioneDebitoriaService {
         for (VocePendenza candidata : candidate) {
             if (!idVisti.add(candidata.getIdVocePendenza())) {
                 throw new ValidazioneNonSuperataException(
-                        "la voce [" + candidata.getIdVocePendenza() + "] e' presente piu' volte nella richiesta");
+                        "la voce [" + candidata.getIdVocePendenza() + "] e' presente piu' volte nella richiesta",
+                        CasoRifiuto.VOCE_DUPLICATA);
             }
         }
 
@@ -1773,7 +2206,10 @@ public class PosizioneDebitoriaService {
                     || !Objects.equals(esistente.getIdIbanAccredito(), candidata.getIdIbanAccredito())) {
                 throw new TransizioneStatoNonAmmessaException(
                         "la voce [" + candidata.getIdVocePendenza() + "] non puo' cambiare il riferimento "
-                                + "(tributo/IBAN di accredito) rispetto all'originale");
+                                + "(tributo/IBAN di accredito) rispetto all'originale",
+                        Objects.equals(esistente.getIdTributo(), candidata.getIdTributo())
+                                ? CasoRifiuto.IBAN_ACCREDITO_VOCE_MODIFICATO
+                                : CasoRifiuto.TRIBUTO_VOCE_MODIFICATO);
             }
             sovrascriviCampiVoce(esistente, candidata);
         }
@@ -1826,9 +2262,98 @@ public class PosizioneDebitoriaService {
      * @param adesso  istante della transizione, dallo stesso {@link Clock} della libreria
      */
     private void marcaModificaAca(OpzionePagamento opzione, OffsetDateTime adesso) {
-        opzione.getPosizioneDebitoria().setDataUltimaModificaAca(adesso);
+        PosizioneDebitoria posizione = opzione.getPosizioneDebitoria();
+        OffsetDateTime istante = istanteModificaAca(posizione, adesso);
+        posizione.setDataUltimaModificaAca(istante);
         for (Pendenza pendenza : opzione.getPendenze()) {
-            pendenza.setDataUltimaModificaAca(adesso);
+            pendenza.setDataUltimaModificaAca(istante);
+        }
+    }
+
+    /**
+     * Istante da scrivere in {@code dataUltimaModificaAca}: quello della modifica, ma non prima
+     * dell'inizio del giorno di pubblicazione, cosi' il batch ACA non prende in carico la
+     * posizione prima che sia pubblicata.
+     */
+    private OffsetDateTime istanteModificaAca(PosizioneDebitoria posizione, OffsetDateTime adesso) {
+        return istanteModificaAca(posizione, adesso, clock.getZone());
+    }
+
+    /**
+     * L'inizio del giorno di pubblicazione e' calcolato nel fuso della libreria alla data di
+     * destinazione, non con l'offset di {@code adesso}: tra la modifica e la pubblicazione
+     * l'offset puo' cambiare (ora legale).
+     */
+    static OffsetDateTime istanteModificaAca(PosizioneDebitoria posizione, OffsetDateTime adesso, ZoneId fuso) {
+        LocalDate pubblicazione = posizione.getDataPubblicazione();
+        if (pubblicazione == null) {
+            return adesso;
+        }
+        OffsetDateTime inizio = pubblicazione.atStartOfDay(fuso).toOffsetDateTime();
+        return inizio.isAfter(adesso) ? inizio : adesso;
+    }
+
+    /** Riallinea la marcatura ACA di tutte le pendenze della posizione, con lo stesso istante della posizione. */
+    private void marcaAcaPendenze(PosizioneDebitoria posizione, OffsetDateTime adesso) {
+        for (OpzionePagamento opzione : posizione.getOpzioniPagamento()) {
+            for (Pendenza pendenza : opzione.getPendenze()) {
+                pendenza.setDataUltimaModificaAca(istanteModificaAca(posizione, adesso));
+            }
+        }
+    }
+
+    /** {@code true} se la posizione e' pubblicata: senza data di pubblicazione o con la data raggiunta. */
+    public boolean isPubblicata(PosizioneDebitoria posizione) {
+        return posizione.isPubblicata(LocalDate.now(clock));
+    }
+
+    /**
+     * La data di pubblicazione deve essere antecedente alla scadenza di ogni pendenza della
+     * posizione (la scadenza dell'avviso o, se assente, quella dell'opzione): una pendenza con
+     * scadenza uguale o anteriore non sarebbe mai pagabile. Le pendenze senza scadenza non
+     * vincolano.
+     */
+    private void validaScadenzeRispettoAllaPubblicazione(PosizioneDebitoria posizione) {
+        LocalDate pubblicazione = posizione.getDataPubblicazione();
+        if (pubblicazione == null) {
+            return;
+        }
+        for (OpzionePagamento opzione : posizione.getOpzioniPagamento()) {
+            for (Pendenza pendenza : opzione.getPendenze()) {
+                LocalDate scadenza = pendenza.getDataScadenzaAvviso() != null
+                        ? pendenza.getDataScadenzaAvviso().toLocalDate() : opzione.getDataScadenza();
+                if (scadenza != null && !pubblicazione.isBefore(scadenza)) {
+                    throw new ValidazioneNonSuperataException("'dataPubblicazione' [" + pubblicazione
+                            + "] deve essere antecedente alla scadenza [" + scadenza + "] della pendenza ["
+                            + pendenza.getIdPendenza() + "]",
+                            CasoRifiuto.DATA_PUBBLICAZIONE_NON_ANTECEDENTE_SCADENZA);
+                }
+            }
+        }
+    }
+
+    /**
+     * Controlli su una data di pubblicazione futura appena indicata: non oltre
+     * {@code giorniMassimiDataPubblicazione} giorni da oggi e, in aggiornamento, non su una
+     * posizione gia' pubblicata, perche' l'avviso non si ritira da pagoPA e dall'ACA.
+     *
+     * @param dataSalvata la data prima dell'aggiornamento, {@code null} se assente o in creazione
+     * @param aggiornamento {@code true} se la posizione esiste gia'
+     */
+    private void validaNuovaDataPubblicazione(LocalDate nuova, LocalDate dataSalvata, boolean aggiornamento) {
+        LocalDate oggi = LocalDate.now(clock);
+        if (nuova == null || !nuova.isAfter(oggi)) {
+            return;
+        }
+        if (aggiornamento && (dataSalvata == null || !dataSalvata.isAfter(oggi))) {
+            throw new ValidazioneNonSuperataException("'dataPubblicazione' [" + nuova
+                    + "] non puo' essere futura su una posizione gia' pubblicata",
+                    CasoRifiuto.DATA_PUBBLICAZIONE_FUTURA_SU_PUBBLICATA);
+        }
+        if (nuova.isAfter(oggi.plusDays(giorniMassimiDataPubblicazione))) {
+            throw new ValidazioneNonSuperataException("'dataPubblicazione' [" + nuova + "] supera di oltre "
+                    + giorniMassimiDataPubblicazione + " giorni la data corrente",
+                    CasoRifiuto.DATA_PUBBLICAZIONE_OLTRE_LIMITE);
         }
     }
 

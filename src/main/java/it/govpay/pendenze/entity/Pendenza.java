@@ -64,7 +64,7 @@ import it.govpay.pendenze.model.StatoPendenza;
  * pagamento legacy (attivazione RPT verso il Nodo, {@code CtPaymentPABuilder.buildSoggettoPagatore};
  * stampa dell'avviso PDF, {@code AvvisoPagamentoUtils.impostaAnagraficaDebitore}) legge
  * queste colonne direttamente — ma quella pipeline e' essa stessa parte di cio' che verra'
- * sostituito/adattato a fine transizione v3 (quando leggera' {@code soggetti_debitori}
+ * sostituito/adattato a fine transizione v3 (quando leggera' {@code debitori}
  * direttamente, non piu' queste colonne): fino ad allora resta un gap noto e accettato per
  * l'attivazione di un pagamento reale su una pendenza v3 attraverso l'endpoint non ancora
  * adattato, non qualcosa che questa libreria deve compensare fingendo un dato che potrebbe
@@ -86,8 +86,8 @@ import it.govpay.pendenze.model.StatoPendenza;
  * <p><b>Altri default legacy alla creazione</b> (colonne operative senza uso proprio in
  * v3): {@code tipo="DOVUTO"} (coerente con la decisione che v3 carica solo pendenze
  * DOVUTO), {@code ack=true}, {@code anomalo=false}, {@code aggiornabile=false},
- * {@code importoPagato}/{@code importoIncassato=0}, {@code sendAbilitato} sincronizzato
- * con {@link PosizioneDebitoria#isNotificaSend()} della posizione.</p>
+ * {@code importoPagato}/{@code importoIncassato=0}, {@code sendAbilitato=false}
+ * (nessun codice della libreria lo imposta: lo valorizza il chiamante).</p>
  */
 @Entity
 @Table(name = "versamenti", uniqueConstraints = @UniqueConstraint(
@@ -171,15 +171,15 @@ public class Pendenza {
 
     /** Placeholder fisso — vedi nota di classe. */
     @Column(name = "debitore_identificativo", nullable = false, length = 35)
-    private String debitoreIdentificativo = "VEDERE_SOGGETTI_DEBITORI";
+    private String debitoreIdentificativo = "VEDERE_DEBITORI";
 
     /** Placeholder fisso — vedi nota di classe. */
     @Column(name = "debitore_anagrafica", nullable = false, length = 70)
-    private String debitoreAnagrafica = "Vedere tabella soggetti_debitori";
+    private String debitoreAnagrafica = "Vedere tabella debitori";
 
     /** Placeholder fisso (gia' in maiuscolo) — vedi nota di classe. */
     @Column(name = "src_debitore_identificativo", nullable = false, length = 35)
-    private String srcDebitoreIdentificativo = "VEDERE_SOGGETTI_DEBITORI";
+    private String srcDebitoreIdentificativo = "VEDERE_DEBITORI";
 
     @Column(name = "stato_versamento", nullable = false, length = 35)
     @Enumerated(EnumType.STRING)
@@ -199,16 +199,11 @@ public class Pendenza {
     private String descrizioneStato;
 
     /**
-     * Causale della pendenza nel formato codificato legacy (es. {@code "01 "+base64}, vedi
-     * {@code it.govpay.model.Versamento.Causale} del monolite) — colonna legacy gia'
-     * esistente. Mai decodificata qui: resta nel formato con cui il legacy la scrive/legge
-     * perche' {@code govpay-aca-batch} ha gia' una vista ({@code sql/&lt;dialetto&gt;/
-     * create-db.sql}, {@code v_versamenti_gpd}) che la decodifica da sola assumendo quel
-     * formato — decodificarla qui romperebbe quella vista. Codificata/decodificata da
-     * {@code CausaleVersamentoCodec} (stesso package), usato dal comando ({@code DatiPendenza}/
-     * {@code AggiornamentoPendenza}, che espongono il testo in chiaro) e dai mapper delle API
-     * (v2 e v3-nativa) in lettura. Distinta da {@code PosizioneDebitoria.descrizione}
-     * (condivisa dall'intera posizione): questa e' testo per la singola pendenza.
+     * Causale della pendenza, in chiaro: dalla 3.10 il core la salva come testo e la patch
+     * 3.10.0 converte il vecchio formato {@code "01 "+base64} (link-it/govpay#929). Colonna
+     * legacy gia' esistente, letta cosi' com'e' anche dalla vista {@code v_versamenti_gpd} di
+     * {@code govpay-aca-batch}. Distinta da {@code PosizioneDebitoria.descrizione} (condivisa
+     * dall'intera posizione): questa e' testo per la singola pendenza.
      */
     @Column(name = "causale_versamento", length = 1024)
     private String causaleVersamento;
@@ -280,14 +275,26 @@ public class Pendenza {
     @Column(name = "importo_incassato", nullable = false)
     private double importoIncassato = 0d;
 
-    /** Sincronizzato con {@link PosizioneDebitoria#isNotificaSend()} dal servizio di caricamento. */
+    /**
+     * La pendenza porta le spese di notifica SEND. Scritto a partire dall'opzione di pagamento
+     * ({@link OpzionePagamento#impostaNotificaSend}): solo la prima pendenza dell'opzione, in
+     * ogni tipologia, la porta.
+     */
     @Column(name = "send_abilitato", nullable = false)
     private boolean sendAbilitato = false;
 
     /**
+     * NAV con cui interrogare SEND al posto del numero avviso della pendenza, ad esempio quando
+     * un avviso gia' notificato e' stato sostituito. Ammesso solo con {@link #sendAbilitato}.
+     */
+    @Column(name = "send_nav", length = 18)
+    private String sendNav;
+
+    /**
      * Importo delle spese di notifica SEND, quantificato dal servizio di pagamento
-     * interrogando il connettore SEND del dominio (percorso automatico, {@link #sendAbilitato}
-     * {@code true}) — mai scritto da questa libreria o da govpay-pendenze-api, solo
+     * interrogando il connettore SEND del dominio con {@link #sendNav} o, se assente, con il
+     * {@link #numeroAvviso} — mai scritto da questa
+     * libreria o da govpay-pendenze-api, solo
      * registrato tramite {@link it.govpay.pendenze.service.PosizioneDebitoriaService#registraImportoSend}.
      * Non partecipa alla coerenza importo/voci di {@link #importo}: e' una quota aggiuntiva
      * nota solo al momento del pagamento, non al caricamento della pendenza (vedi
@@ -662,6 +669,14 @@ public class Pendenza {
 
     public void setSendAbilitato(boolean sendAbilitato) {
         this.sendAbilitato = sendAbilitato;
+    }
+
+    public String getSendNav() {
+        return sendNav;
+    }
+
+    public void setSendNav(String sendNav) {
+        this.sendNav = sendNav;
     }
 
     public Double getSendImportoTotale() {

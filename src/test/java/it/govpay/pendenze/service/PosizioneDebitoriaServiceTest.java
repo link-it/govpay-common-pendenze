@@ -1,20 +1,28 @@
 package it.govpay.pendenze.service;
 
+import it.govpay.pendenze.exception.CasoRifiuto;
 import it.govpay.pendenze.comando.AggiornamentoPendenza;
 import it.govpay.pendenze.comando.AggiornamentoPosizioneDebitoria;
+import it.govpay.pendenze.criteri.FiltriPendenze;
+import it.govpay.pendenze.comando.DatiPdDebitore;
+import it.govpay.pendenze.comando.DatiAggiornamentoDebitore;
 import it.govpay.pendenze.comando.DatiOpzionePagamento;
 import it.govpay.pendenze.comando.DatiPendenza;
 import it.govpay.pendenze.comando.DatiPosizioneDebitoria;
-import it.govpay.pendenze.comando.DatiSoggettoDebitore;
+import it.govpay.pendenze.comando.DatiOpzionePagamentoDebitore;
 import it.govpay.pendenze.comando.ModificaCampo;
 
+import static it.govpay.pendenze.CasiRifiuto.nessunCaso;
+import static it.govpay.pendenze.CasiRifiuto.caso;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.OffsetDateTime;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -35,6 +43,7 @@ import org.springframework.test.context.ActiveProfiles;
 
 import it.govpay.common.entity.ApplicazioneEntity;
 import it.govpay.common.entity.DominioEntity;
+import it.govpay.common.persistence.config.DatabaseTimezoneAutoConfiguration;
 import it.govpay.pendenze.config.PendenzeAutoConfiguration;
 import it.govpay.pendenze.criteri.OffsetPageRequest;
 import it.govpay.pendenze.criteri.PaginaRisultati;
@@ -42,8 +51,10 @@ import it.govpay.pendenze.entity.FlussoRendicontazione;
 import it.govpay.pendenze.entity.OpzionePagamento;
 import it.govpay.pendenze.entity.Pendenza;
 import it.govpay.pendenze.entity.PosizioneDebitoria;
+import it.govpay.pendenze.entity.Rpt;
 import it.govpay.pendenze.entity.Rendicontazione;
-import it.govpay.pendenze.entity.SoggettoDebitore;
+import it.govpay.pendenze.entity.Debitore;
+import it.govpay.pendenze.entity.PdDebitore;
 import it.govpay.pendenze.entity.VocePendenza;
 import it.govpay.pendenze.exception.RisorsaGiaEsistenteException;
 import it.govpay.pendenze.exception.RisorsaNonTrovataException;
@@ -67,7 +78,7 @@ import it.govpay.pendenze.repository.PosizioneDebitoriaRepository;
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@ImportAutoConfiguration(PendenzeAutoConfiguration.class)
+@ImportAutoConfiguration({ PendenzeAutoConfiguration.class, DatabaseTimezoneAutoConfiguration.class })
 @Import(PosizioneDebitoriaService.class)
 @EntityScan(basePackages = {"it.govpay.pendenze.entity", "it.govpay.common.entity"})
 @EnableJpaRepositories(basePackages = {"it.govpay.pendenze.repository", "it.govpay.common.repository"})
@@ -152,7 +163,7 @@ class PosizioneDebitoriaServiceTest {
         posizione.setCodDocumento("pos-1");
         posizione.setIdDominio(idDominioPer(DOMINIO_1));
         posizione.setDescrizione("test");
-        posizione.addSoggettoDebitore(soggettoDiProva());
+        posizione.addPdDebitore(pdDiProva());
 
         OpzionePagamento scelta = opzioneConPendenza(posizione, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "1");
         OpzionePagamento alternativa = opzioneConPendenza(posizione, TipologiaOpzionePagamento.PIANO_RATEALE, "2");
@@ -236,15 +247,18 @@ class PosizioneDebitoriaServiceTest {
         posizione.setCodDocumento("pos-indici");
         posizione.setIdDominio(idDominioPer(DOMINIO_1));
         posizione.setDescrizione("test");
-        posizione.addSoggettoDebitore(soggettoDiProva());
-        posizione.addSoggettoDebitore(soggettoDiProva2());
+        PdDebitore primo = pdDiProva();
+        PdDebitore secondo = pdDiProva2();
+        posizione.addPdDebitore(primo);
+        posizione.addPdDebitore(secondo);
 
-        OpzionePagamento opzione = opzioneConPendenza(posizione, TipologiaOpzionePagamento.PIANO_RATEALE, "1");
+        OpzionePagamento opzione = opzioneConPendenza(primo, TipologiaOpzionePagamento.PIANO_RATEALE, "1");
         opzioneConPendenza(opzione, "2");
+        opzioneConPendenza(secondo, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "3");
 
         PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
 
-        assertThat(salvata.getSoggettiDebitori()).extracting(SoggettoDebitore::getOrdine)
+        assertThat(salvata.getPdDebitori()).extracting(PdDebitore::getPosizione)
                 .containsExactly(0, 1);
         assertThat(salvata.getOpzioniPagamento().get(0).getPendenze()).extracting(Pendenza::getNumeroRata)
                 .containsExactly(1, 2);
@@ -295,45 +309,521 @@ class PosizioneDebitoriaServiceTest {
     }
 
     @Test
-    @DisplayName("crea rifiuta notificaSend attivo senza navNotifica se non c'e' SOLUZIONE_UNICA ne' PIANO_RATEALE")
-    void creaRifiutaNotificaSendSenzaCandidatoPerNavNotifica() {
-        PosizioneDebitoria posizione = new PosizioneDebitoria();
-        posizione.setIdApplicazione(idApplicazionePer("A2A-entro"));
-        posizione.setCodDocumento("pos-entro");
-        posizione.setIdDominio(idDominioPer(DOMINIO_1));
-        posizione.setDescrizione("test");
-        posizione.setNotificaSend(true);
-        posizione.addSoggettoDebitore(soggettoDiProva());
-
-        OpzionePagamento opzione = opzioneConPendenza(posizione, TipologiaOpzionePagamento.SOLUZIONE_UNICA_ENTRO, "1");
-        opzione.setGiorni(5);
-
-        assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(posizione)))
-                .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("navNotifica");
-    }
-
-    @Test
-    @DisplayName("crea rifiuta navNotifica che non corrisponde al numeroAvviso di alcuna pendenza")
-    void creaRifiutaNavNotificaNonCorrispondente() {
-        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
-        posizione.setNavNotifica("999999999999999999");
-
-        assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(posizione)))
-                .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("navNotifica");
-    }
-
-    @Test
-    @DisplayName("crea assegna automaticamente navNotifica se notificaSend e' attivo e la posizione ha una sola pendenza")
-    void creaAssegnaNavNotificaAutomaticamente() {
-        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
-        posizione.setNotificaSend(true);
-        String numeroAvviso = posizione.getOpzioniPagamento().get(0).getPendenze().get(0).getNumeroAvviso();
+    @DisplayName("crea in un piano rateale scrive la notifica SEND solo sulla prima rata e la legge dall'opzione")
+    void creaPianoRatealeConSendLaPortaSoloLaPrimaRata() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.PIANO_RATEALE);
+        opzioneConPendenza(posizione.getOpzioniPagamento().get(0), "2");
+        opzioneConPendenza(posizione.getOpzioniPagamento().get(0), "3");
+        posizione.getOpzioniPagamento().get(0).impostaNotificaSend(true, NAV_SEND_ESTERNO);
 
         PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
 
-        assertThat(salvata.getNavNotifica()).isEqualTo(numeroAvviso);
+        OpzionePagamento opzione = salvata.getOpzioniPagamento().get(0);
+        assertThat(opzione.getPendenze()).extracting(Pendenza::isSendAbilitato).containsExactly(true, false, false);
+        assertThat(opzione.getPendenze()).extracting(Pendenza::getSendNav)
+                .containsExactly(NAV_SEND_ESTERNO, null, null);
+        assertThat(opzione.isSendAbilitato()).isTrue();
+        assertThat(opzione.getSendNav()).isEqualTo(NAV_SEND_ESTERNO);
+    }
+
+    @Test
+    @DisplayName("crea in un'opzione diversa dal piano rateale scrive la notifica SEND solo sulla prima pendenza")
+    void creaSoluzioneUnicaConSendLaPortaSoloLaPrimaPendenza() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        opzioneConPendenza(posizione.getOpzioniPagamento().get(0), "2");
+        posizione.getOpzioniPagamento().get(0).impostaNotificaSend(true, null);
+
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
+
+        OpzionePagamento opzione = salvata.getOpzioniPagamento().get(0);
+        assertThat(opzione.getPendenze()).extracting(Pendenza::isSendAbilitato).containsExactly(true, false);
+        assertThat(opzione.getPendenze()).extracting(Pendenza::getSendNav).containsOnlyNulls();
+        assertThat(opzione.isSendAbilitato()).isTrue();
+    }
+
+    @Test
+    @DisplayName("crea gestisce la notifica SEND di ciascuna opzione in modo indipendente")
+    void creaOpzioniAlternativeConSendIndipendente() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        OpzionePagamento piano = opzioneConPendenza(posizione, TipologiaOpzionePagamento.PIANO_RATEALE, "2");
+        opzioneConPendenza(piano, "3");
+        posizione.getOpzioniPagamento().get(0).impostaNotificaSend(true, null);
+
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
+
+        assertThat(salvata.getOpzioniPagamento().get(0).isSendAbilitato()).isTrue();
+        assertThat(salvata.getOpzioniPagamento().get(1).isSendAbilitato()).isFalse();
+        assertThat(salvata.getOpzioniPagamento().get(1).getPendenze())
+                .extracting(Pendenza::isSendAbilitato).containsOnly(false);
+    }
+
+    @Test
+    @DisplayName("crea rifiuta un sendNav senza la notifica SEND abilitata")
+    void creaRifiutaSendNavSenzaSendAbilitato() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        DatiPosizioneDebitoria comando = DatiPosizioneDebitoria.da(posizione);
+        DatiOpzionePagamento opzione = comando.debitori().get(0).opzioniPagamento().get(0);
+        DatiOpzionePagamento conNav = new DatiOpzionePagamento(opzione.tipologia(), opzione.giorni(),
+                opzione.dataInizioValidita(), opzione.dataScadenza(), false, NAV_SEND_ESTERNO, opzione.pendenze());
+        DatiPosizioneDebitoria modificato = new DatiPosizioneDebitoria(comando.codDocumento(), comando.idApplicazione(),
+                comando.idDominio(), comando.idUnitaOperativa(), comando.descrizione(), comando.dataPubblicazione(),
+                List.of(new DatiPdDebitore(comando.debitori().get(0).debitore(), List.of(conNav))));
+
+        assertThatThrownBy(() -> service.crea(modificato))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .hasMessageContaining("sendNav")
+                .satisfies(caso(CasoRifiuto.NAV_SEND_SENZA_NOTIFICA));
+    }
+
+    @Test
+    @DisplayName("crea rifiuta un sendNav di formato errato o uguale al numero avviso della pendenza")
+    void creaRifiutaSendNavNonValido() {
+        PosizioneDebitoria corto = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        corto.getOpzioniPagamento().get(0).impostaNotificaSend(true, "12345");
+        assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(corto)))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .hasMessageContaining("18 cifre")
+                .satisfies(nessunCaso());
+
+        PosizioneDebitoria uguale = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        String proprioNav = uguale.getOpzioniPagamento().get(0).getPendenze().get(0).getNumeroAvviso();
+        uguale.getOpzioniPagamento().get(0).impostaNotificaSend(true, proprioNav);
+        assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(uguale)))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .hasMessageContaining("numero avviso")
+                .satisfies(caso(CasoRifiuto.NAV_SEND_UGUALE_A_NUMERO_AVVISO));
+    }
+
+    // ── Opzioni di pagamento per debitore ────────────────────────────────────
+
+    private static final String NAV_SEND_ESTERNO = "999999999999999999";
+    private static final String MARIO = "RSSMRA80A01H501U";
+    private static final String GIOVANNA = "VRDGNN80A01H501W";
+
+    /** Due debitori, ciascuno con la propria soluzione unica ({@code pendenza-1} a Mario, {@code pendenza-2} a Giovanna). */
+    private PosizioneDebitoria posizioneConDueDebitori() {
+        PosizioneDebitoria posizione = new PosizioneDebitoria();
+        String suffisso = UUID.randomUUID().toString().substring(0, 8);
+        posizione.setIdApplicazione(idApplicazionePer("A2A-" + suffisso));
+        posizione.setCodDocumento("pos-" + suffisso);
+        posizione.setIdDominio(idDominioPer(DOMINIO_1));
+        posizione.setDescrizione("test");
+        PdDebitore mario = pdDiProva();
+        PdDebitore giovanna = pdDiProva2();
+        posizione.addPdDebitore(mario);
+        posizione.addPdDebitore(giovanna);
+        opzioneConPendenza(mario, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "1");
+        opzioneConPendenza(giovanna, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "2");
+        return posizione;
+    }
+
+    private OpzionePagamento opzioneDaAggiungere(String suffisso, String numeroAvviso) {
+        OpzionePagamento opzione = nuovaOpzioneStandalone(1L, TipologiaOpzionePagamento.SOLUZIONE_UNICA, suffisso);
+        opzione.getPendenze().get(0).setNumeroAvviso(numeroAvviso);
+        opzione.getPendenze().get(0).setIuv(numeroAvviso);
+        opzione.getPendenze().get(0).setSrcIuv(numeroAvviso);
+        return opzione;
+    }
+
+    @Test
+    @DisplayName("crea con due debitori: ciascuno ha le proprie opzioni, pendenze e NAV")
+    void creaConDueDebitoriOpzioniIndipendenti() {
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+        em.flush();
+        em.clear();
+
+        PosizioneDebitoria riletta = em.find(PosizioneDebitoria.class, salvata.getId());
+        assertThat(riletta.getPdDebitori()).hasSize(2);
+        assertThat(riletta.getPdDebitori()).extracting(pd -> pd.getDebitore().getIdentificativo())
+                .containsExactly(MARIO, GIOVANNA);
+        assertThat(riletta.getPdDebitori()).allSatisfy(pd -> assertThat(pd.getOpzioniPagamento()).hasSize(1));
+        assertThat(riletta.getPdDebitori().get(0).getOpzioniPagamento().get(0).getPendenze())
+                .extracting(Pendenza::getIdPendenza).containsExactly("pendenza-1");
+        assertThat(riletta.getPdDebitori().get(1).getOpzioniPagamento().get(0).getPendenze())
+                .extracting(Pendenza::getIdPendenza).containsExactly("pendenza-2");
+        assertThat(riletta.getOpzioniPagamento()).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("l'attivazione di un'opzione annulla le alternative di tutti i debitori della posizione")
+    void attivazioneAnnullaLeOpzioniDegliAltriDebitori() {
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+        em.flush();
+        em.clear();
+
+        service.registraEsitoPendenza(codApplicazioneDi(salvata), "pendenza-1", StatoPendenza.ESEGUITO);
+        em.flush();
+        em.clear();
+
+        PosizioneDebitoria riletta = em.find(PosizioneDebitoria.class, salvata.getId());
+        assertThat(riletta.getPdDebitori().get(0).getOpzioniPagamento().get(0).getStato())
+                .isEqualTo(StatoOpzionePagamento.ATTIVATA);
+        OpzionePagamento altroDebitore = riletta.getPdDebitori().get(1).getOpzioniPagamento().get(0);
+        assertThat(altroDebitore.getStato()).isEqualTo(StatoOpzionePagamento.ANNULLATA);
+        assertThat(altroDebitore.getPendenze().get(0).getStato()).isEqualTo(StatoPendenza.ANNULLATO);
+    }
+
+    @Test
+    @DisplayName("aggiungiOpzionePagamento aggiunge un'opzione a ciascun debitore, abbinata per identificativo")
+    void aggiungiOpzionePagamentoUnaPerDebitore() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+
+        java.util.List<OpzionePagamento> nuove = service.aggiungiOpzionePagamento(codApplicazioneDi(posizione),
+                service.idPosizioneDebitoriaPubblica(posizione), java.util.List.of(
+                        new DatiOpzionePagamentoDebitore(GIOVANNA,
+                                DatiOpzionePagamento.da(opzioneDaAggiungere("nuova-g", "400000000000000002"))),
+                        new DatiOpzionePagamentoDebitore(MARIO,
+                                DatiOpzionePagamento.da(opzioneDaAggiungere("nuova-m", "400000000000000001")))));
+        em.flush();
+        em.clear();
+
+        assertThat(nuove).hasSize(2);
+        PosizioneDebitoria riletta = em.find(PosizioneDebitoria.class, posizione.getId());
+        assertThat(riletta.getPdDebitori().get(0).getOpzioniPagamento()).hasSize(2)
+                .flatExtracting(OpzionePagamento::getPendenze).extracting(Pendenza::getIdPendenza)
+                .containsExactlyInAnyOrder("pendenza-1", "pendenza-nuova-m");
+        assertThat(riletta.getPdDebitori().get(1).getOpzioniPagamento()).hasSize(2)
+                .flatExtracting(OpzionePagamento::getPendenze).extracting(Pendenza::getIdPendenza)
+                .containsExactlyInAnyOrder("pendenza-2", "pendenza-nuova-g");
+    }
+
+    @Test
+    @DisplayName("aggiungiOpzionePagamento rifiuta un comando che non copre tutti i debitori")
+    void aggiungiOpzionePagamentoRifiutaDebitoreMancante() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+
+        assertThatThrownBy(() -> service.aggiungiOpzionePagamento(codApplicazioneDi(posizione),
+                service.idPosizioneDebitoriaPubblica(posizione),
+                java.util.List.of(new DatiOpzionePagamentoDebitore(MARIO,
+                        DatiOpzionePagamento.da(opzioneDaAggiungere("nuova-m", "400000000000000001"))))))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .hasMessageContaining("ciascun debitore");
+    }
+
+    @Test
+    @DisplayName("aggiungiOpzionePagamento rifiuta un identificativo che non e' un debitore della posizione")
+    void aggiungiOpzionePagamentoRifiutaDebitoreSconosciuto() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+
+        assertThatThrownBy(() -> service.aggiungiOpzionePagamento(codApplicazioneDi(posizione),
+                service.idPosizioneDebitoriaPubblica(posizione), java.util.List.of(
+                        new DatiOpzionePagamentoDebitore(MARIO,
+                                DatiOpzionePagamento.da(opzioneDaAggiungere("nuova-m", "400000000000000001"))),
+                        new DatiOpzionePagamentoDebitore("BNCLRA85M41F205Z",
+                                DatiOpzionePagamento.da(opzioneDaAggiungere("nuova-x", "400000000000000003"))))))
+                .isInstanceOf(ValidazioneNonSuperataException.class);
+    }
+
+    @Test
+    @DisplayName("aggiungiOpzionePagamento rifiuta due opzioni indicate per lo stesso debitore")
+    void aggiungiOpzionePagamentoRifiutaDebitoreRipetuto() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+
+        assertThatThrownBy(() -> service.aggiungiOpzionePagamento(codApplicazioneDi(posizione),
+                service.idPosizioneDebitoriaPubblica(posizione), java.util.List.of(
+                        new DatiOpzionePagamentoDebitore(MARIO,
+                                DatiOpzionePagamento.da(opzioneDaAggiungere("nuova-m", "400000000000000001"))),
+                        new DatiOpzionePagamentoDebitore(MARIO,
+                                DatiOpzionePagamento.da(opzioneDaAggiungere("nuova-x", "400000000000000003"))))))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .hasMessageContaining("piu' opzioni");
+    }
+
+    @Test
+    @DisplayName("crea rifiuta due debitori con lo stesso identificativo nella stessa posizione")
+    void creaRifiutaDebitoriConStessoIdentificativo() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        PdDebitore doppione = pdDiProva();
+        posizione.addPdDebitore(doppione);
+        opzioneConPendenza(doppione, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "2");
+
+        assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(posizione)))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .hasMessageContaining("stesso identificativo");
+    }
+
+    @Test
+    @DisplayName("crea rifiuta un debitore senza opzioni di pagamento")
+    void creaRifiutaDebitoreSenzaOpzioni() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        posizione.addPdDebitore(pdDiProva2());
+
+        assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(posizione)))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .hasMessageContaining("ogni debitore");
+    }
+
+    // ── Aggiunta, modifica e rimozione logica di un debitore ─────────────────
+
+    /** Comando per un nuovo debitore con una soluzione unica, numeri avviso e idPendenza propri. */
+    private DatiPdDebitore nuovoDebitore(String identificativo, String suffisso, String numeroAvviso) {
+        PdDebitore pd = pdDebitore(TipoSoggetto.F, identificativo, "Debitore " + identificativo);
+        OpzionePagamento opzione = nuovaOpzioneStandalone(1L, TipologiaOpzionePagamento.SOLUZIONE_UNICA, suffisso);
+        Pendenza pendenza = opzione.getPendenze().get(0);
+        pendenza.setNumeroAvviso(numeroAvviso);
+        pendenza.setIuv(numeroAvviso);
+        pendenza.setSrcIuv(numeroAvviso);
+        pd.addOpzionePagamento(opzione);
+        return DatiPdDebitore.da(pd);
+    }
+
+    @Test
+    @DisplayName("rimuoviDebitore annulla le opzioni e le pendenze del debitore, lo marca rimosso e lo nasconde "
+            + "dalla posizione; la pendenza resta leggibile per idPendenza come ANNULLATO")
+    void rimuoviDebitoreAnnullaENasconde() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+        em.flush();
+        em.clear();
+
+        service.rimuoviDebitore(codApplicazioneDi(posizione), service.idPosizioneDebitoriaPubblica(posizione), GIOVANNA);
+        em.flush();
+        em.clear();
+
+        PosizioneDebitoria riletta = em.find(PosizioneDebitoria.class, posizione.getId());
+        assertThat(riletta.getPdDebitori()).extracting(d -> d.getDebitore().getIdentificativo())
+                .containsExactly(MARIO);
+        assertThat(riletta.getOpzioniPagamento()).hasSize(1);
+        assertThat(riletta.getPdDebitoriInclusiRimossi()).hasSize(2);
+        PdDebitore rimosso = riletta.getPdDebitoriInclusiRimossi().get(1);
+        assertThat(rimosso.isRimosso()).isTrue();
+        assertThat(rimosso.getOpzioniPagamento()).allSatisfy(o -> {
+            assertThat(o.getStato()).isEqualTo(StatoOpzionePagamento.ANNULLATA);
+            assertThat(o.getPendenze()).allSatisfy(p -> {
+                assertThat(p.getStato()).isEqualTo(StatoPendenza.ANNULLATO);
+                assertThat(p.getDataUltimaModificaAca()).isNotNull();
+            });
+        });
+        assertThat(riletta.getDataUltimaModificaAca()).isNotNull();
+        assertThat(service.trovaPendenzaPerIdentificativo(codApplicazioneDi(posizione), "pendenza-2"))
+                .hasValueSatisfying(p -> assertThat(p.getStato()).isEqualTo(StatoPendenza.ANNULLATO));
+    }
+
+    @Test
+    @DisplayName("rimuoviDebitore rifiuta l'unico debitore attivo della posizione")
+    void rimuoviDebitoreRifiutaSeUnico() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(
+                posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA)));
+
+        assertThatThrownBy(() -> service.rimuoviDebitore(codApplicazioneDi(posizione),
+                service.idPosizioneDebitoriaPubblica(posizione), MARIO))
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .hasMessageContaining("unico");
+    }
+
+    @Test
+    @DisplayName("rimuoviDebitore rifiuta se nella posizione c'e' un pagamento: opzione ATTIVATA di un qualunque debitore")
+    void rimuoviDebitoreRifiutaSeCePagamento() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+        service.registraEsitoPendenza(codApplicazioneDi(posizione), "pendenza-1", StatoPendenza.ESEGUITO);
+
+        assertThatThrownBy(() -> service.rimuoviDebitore(codApplicazioneDi(posizione),
+                service.idPosizioneDebitoriaPubblica(posizione), GIOVANNA))
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .hasMessageContaining("pagamento");
+    }
+
+    @Test
+    @DisplayName("rimuoviDebitore: un debitore sconosciuto o gia' rimosso non si trova")
+    void rimuoviDebitoreSconosciutoOGiaRimosso() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+        String id = service.idPosizioneDebitoriaPubblica(posizione);
+
+        assertThatThrownBy(() -> service.rimuoviDebitore(codApplicazioneDi(posizione), id, "BNCLRA85M41F205Z"))
+                .isInstanceOf(RisorsaNonTrovataException.class);
+        service.rimuoviDebitore(codApplicazioneDi(posizione), id, GIOVANNA);
+        assertThatThrownBy(() -> service.rimuoviDebitore(codApplicazioneDi(posizione), id, GIOVANNA))
+                .isInstanceOf(RisorsaNonTrovataException.class);
+    }
+
+    @Test
+    @DisplayName("un debitore rimosso non e' trovato dalla ricerca per debitore, e non conta in aggiungiOpzionePagamento")
+    void debitoreRimossoIgnoratoDaRicercaEDaAggiuntaOpzione() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+        String id = service.idPosizioneDebitoriaPubblica(posizione);
+        String a2a = codApplicazioneDi(posizione);
+        em.flush();
+
+        service.rimuoviDebitore(a2a, id, GIOVANNA);
+        em.flush();
+        em.clear();
+
+        assertThat(service.cercaPerDebitore(a2a, GIOVANNA, OffsetPageRequest.of(0, 10))
+                .numeroRisultatiTotali()).isZero();
+        assertThat(service.cercaPerDebitore(a2a, MARIO, OffsetPageRequest.of(0, 10))
+                .numeroRisultatiTotali()).isEqualTo(1);
+
+        // la nuova opzione va indicata solo per il debitore attivo
+        assertThat(service.aggiungiOpzionePagamento(a2a, id,
+                perMario(opzioneDaAggiungere("nuova-m", "400000000000000977")))).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("dopo la rimozione si puo' aggiungere un debitore con lo stesso identificativo")
+    void aggiungiDebitoreConIdentificativoDiUnoRimosso() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+        String id = service.idPosizioneDebitoriaPubblica(posizione);
+        String a2a = codApplicazioneDi(posizione);
+        service.rimuoviDebitore(a2a, id, GIOVANNA);
+
+        PdDebitore aggiunto = service.aggiungiDebitore(a2a, id,
+                nuovoDebitore(GIOVANNA, "nuovo-g", "400000000000000988"));
+        em.flush();
+        em.clear();
+
+        PosizioneDebitoria riletta = em.find(PosizioneDebitoria.class, posizione.getId());
+        assertThat(riletta.getPdDebitori()).extracting(d -> d.getDebitore().getIdentificativo())
+                .containsExactly(MARIO, GIOVANNA);
+        assertThat(riletta.getPdDebitoriInclusiRimossi()).hasSize(3);
+        assertThat(aggiunto.getPosizione()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("aggiungiDebitore rifiuta un identificativo gia' presente tra i debitori attivi")
+    void aggiungiDebitoreRifiutaDuplicato() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+
+        assertThatThrownBy(() -> service.aggiungiDebitore(codApplicazioneDi(posizione),
+                service.idPosizioneDebitoriaPubblica(posizione),
+                nuovoDebitore(MARIO, "dup-m", "400000000000000966")))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .hasMessageContaining("stesso identificativo");
+    }
+
+    @Test
+    @DisplayName("aggiungiDebitore rifiuta se la posizione ha gia' un'opzione ATTIVATA")
+    void aggiungiDebitoreRifiutaSeCePagamento() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+        service.registraEsitoPendenza(codApplicazioneDi(posizione), "pendenza-1", StatoPendenza.ESEGUITO);
+
+        assertThatThrownBy(() -> service.aggiungiDebitore(codApplicazioneDi(posizione),
+                service.idPosizioneDebitoriaPubblica(posizione),
+                nuovoDebitore("BNCLRA85M41F205Z", "nuovo-b", "400000000000000955")))
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .hasMessageContaining("ATTIVATA");
+    }
+
+    @Test
+    @DisplayName("aggiornaDebitore modifica anagrafica e identificativo, e marca ACA le pendenze del debitore")
+    void aggiornaDebitoreModificaAnagraficaEIdentificativo() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+        String id = service.idPosizioneDebitoriaPubblica(posizione);
+        String a2a = codApplicazioneDi(posizione);
+        em.flush();
+        azzeraMarcatureAca(posizione);
+        em.flush();
+        em.clear();
+
+        DatiAggiornamentoDebitore comando = new DatiAggiornamentoDebitore(
+                ModificaCampo.invariato(), ModificaCampo.imposta("BNCLRA85M41F205Z"), ModificaCampo.imposta("Laura Bianchi"),
+                ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.invariato(),
+                ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.invariato(),
+                ModificaCampo.imposta("laura@example.org"), ModificaCampo.invariato());
+        service.aggiornaDebitore(a2a, id, GIOVANNA, comando);
+        em.flush();
+        em.clear();
+
+        PosizioneDebitoria riletta = em.find(PosizioneDebitoria.class, posizione.getId());
+        PdDebitore modificato = riletta.getPdDebitori().get(1);
+        assertThat(modificato.getDebitore().getIdentificativo()).isEqualTo("BNCLRA85M41F205Z");
+        assertThat(modificato.getDebitore().getAnagrafica()).isEqualTo("Laura Bianchi");
+        assertThat(modificato.getDebitore().getEmail()).isEqualTo("laura@example.org");
+        assertThat(modificato.getOpzioniPagamento().get(0).getPendenze().get(0).getDataUltimaModificaAca())
+                .isNotNull();
+        assertThat(riletta.getPdDebitori().get(0).getOpzioniPagamento().get(0).getPendenze().get(0)
+                .getDataUltimaModificaAca()).isNull();
+    }
+
+    @Test
+    @DisplayName("aggiornaDebitore rifiuta un identificativo gia' usato da un altro debitore attivo")
+    void aggiornaDebitoreRifiutaIdentificativoDuplicato() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+        DatiAggiornamentoDebitore comando = new DatiAggiornamentoDebitore(
+                ModificaCampo.invariato(), ModificaCampo.imposta(MARIO), ModificaCampo.invariato(),
+                ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.invariato(),
+                ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.invariato(),
+                ModificaCampo.invariato(), ModificaCampo.invariato());
+
+        assertThatThrownBy(() -> service.aggiornaDebitore(codApplicazioneDi(posizione),
+                service.idPosizioneDebitoriaPubblica(posizione), GIOVANNA, comando))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .hasMessageContaining("stesso identificativo");
+    }
+
+    @Test
+    @DisplayName("un'opzione di un debitore rimosso non si ripristina, nemmeno con il suo UUID: il debitore resta "
+            + "nascosto e l'opzione ANNULLATA")
+    void ripristinaRifiutatoPerUnDebitoreRimosso() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+        String id = service.idPosizioneDebitoriaPubblica(posizione);
+        String a2a = codApplicazioneDi(posizione);
+        UUID idOpzioneDiGiovanna = posizione.getPdDebitori().get(1).getOpzioniPagamento().get(0)
+                .getIdOpzionePagamento();
+        service.rimuoviDebitore(a2a, id, GIOVANNA);
+
+        assertThatThrownBy(() -> service.ripristina(a2a, id, idOpzioneDiGiovanna))
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .hasMessageContaining("debitore rimosso");
+        em.flush();
+        em.clear();
+
+        PdDebitore rimosso = em.find(PosizioneDebitoria.class, posizione.getId())
+                .getPdDebitoriInclusiRimossi().get(1);
+        assertThat(rimosso.getOpzioniPagamento().get(0).getStato()).isEqualTo(StatoOpzionePagamento.ANNULLATA);
+        assertThat(rimosso.getOpzioniPagamento().get(0).getPendenze().get(0).getStato())
+                .isEqualTo(StatoPendenza.ANNULLATO);
+    }
+
+    @Test
+    @DisplayName("aggiornaPendenza rifiuta una pendenza di un debitore rimosso: resta leggibile come ANNULLATO ma non "
+            + "si modifica")
+    void aggiornaPendenzaRifiutataPerUnDebitoreRimosso() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+        String a2a = codApplicazioneDi(posizione);
+        service.rimuoviDebitore(a2a, service.idPosizioneDebitoriaPubblica(posizione), GIOVANNA);
+        Pendenza rimossa = service.trovaPendenzaPerIdentificativo(a2a, "pendenza-2").orElseThrow();
+        AggiornamentoPendenza comando = AggiornamentoPendenza.da(rimossa);
+
+        assertThatThrownBy(() -> service.aggiornaPendenza(a2a, "pendenza-2", comando))
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .hasMessageContaining("debitore rimosso")
+                .satisfies(nessunCaso());
+    }
+
+    @Test
+    @DisplayName("aggiornaDebitore rifiuta valori piu' lunghi delle colonne dell'anagrafica, invece di lasciarli "
+            + "arrivare al database")
+    void aggiornaDebitoreRifiutaValoriTroppoLunghi() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+        DatiAggiornamentoDebitore anagraficaLunga = new DatiAggiornamentoDebitore(
+                ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.imposta("A".repeat(71)),
+                ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.invariato(),
+                ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.invariato(),
+                ModificaCampo.invariato(), ModificaCampo.invariato());
+        DatiAggiornamentoDebitore nazioneLunga = new DatiAggiornamentoDebitore(
+                ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.invariato(),
+                ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.invariato(),
+                ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.imposta("ITA"),
+                ModificaCampo.invariato(), ModificaCampo.invariato());
+
+        assertThatThrownBy(() -> service.aggiornaDebitore(codApplicazioneDi(posizione),
+                service.idPosizioneDebitoriaPubblica(posizione), GIOVANNA, anagraficaLunga))
+                .isInstanceOf(ValidazioneNonSuperataException.class).hasMessageContaining("anagrafica");
+        em.clear(); // il rifiuto fa rollback in produzione: qui si scarta l'entity gia' modificata
+        assertThatThrownBy(() -> service.aggiornaDebitore(codApplicazioneDi(posizione),
+                service.idPosizioneDebitoriaPubblica(posizione), GIOVANNA, nazioneLunga))
+                .isInstanceOf(ValidazioneNonSuperataException.class).hasMessageContaining("nazione");
+    }
+
+    @Test
+    @DisplayName("aggiornaDebitore: un debitore rimosso non si modifica")
+    void aggiornaDebitoreRimossoNonTrovato() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConDueDebitori()));
+        String id = service.idPosizioneDebitoriaPubblica(posizione);
+        String a2a = codApplicazioneDi(posizione);
+        service.rimuoviDebitore(a2a, id, GIOVANNA);
+
+        assertThatThrownBy(() -> service.aggiornaDebitore(a2a, id, GIOVANNA,
+                DatiAggiornamentoDebitore.nessunaModifica())).isInstanceOf(RisorsaNonTrovataException.class);
     }
 
     @Test
@@ -360,7 +850,8 @@ class PosizioneDebitoriaServiceTest {
         service.registraEsitoPendenza(codApplicazioneDi(salvata), "pendenza-1", StatoPendenza.ESEGUITO);
 
         assertThatThrownBy(() -> service.annulla(codApplicazioneDi(salvata), service.idPosizioneDebitoriaPubblica(salvata), id))
-                .isInstanceOf(TransizioneStatoNonAmmessaException.class);
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .satisfies(caso(CasoRifiuto.STATO_NON_ANNULLABILE));
     }
 
     @Test
@@ -393,7 +884,7 @@ class PosizioneDebitoriaServiceTest {
         posizioneB.setCodDocumento("pos-" + UUID.randomUUID().toString().substring(0, 8));
         posizioneB.setIdDominio(idDominioPer(DOMINIO_2));
         posizioneB.setDescrizione("test");
-        posizioneB.addSoggettoDebitore(soggettoDiProva());
+        posizioneB.addPdDebitore(pdDiProva());
         opzioneConPendenza(posizioneB, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "b");
         posizioneB = service.crea(DatiPosizioneDebitoria.da(posizioneB));
         UUID idOpzioneB = posizioneB.getOpzioniPagamento().get(0).getIdOpzionePagamento();
@@ -428,7 +919,8 @@ class PosizioneDebitoriaServiceTest {
 
         assertThatThrownBy(() -> service.annulla(codApplicazioneDi(posizione),
                 service.idPosizioneDebitoriaPubblica(posizione), id))
-                .isInstanceOf(TransizioneStatoNonAmmessaException.class);
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .satisfies(caso(CasoRifiuto.STATO_NON_ANNULLABILE));
     }
 
     @Test
@@ -512,7 +1004,7 @@ class PosizioneDebitoriaServiceTest {
         posizioneB.setCodDocumento("pos-" + UUID.randomUUID().toString().substring(0, 8));
         posizioneB.setIdDominio(idDominioPer(DOMINIO_2));
         posizioneB.setDescrizione("test");
-        posizioneB.addSoggettoDebitore(soggettoDiProva());
+        posizioneB.addPdDebitore(pdDiProva());
         opzioneConPendenza(posizioneB, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "b");
         posizioneB = service.crea(DatiPosizioneDebitoria.da(posizioneB));
         UUID idOpzioneB = posizioneB.getOpzioniPagamento().get(0).getIdOpzionePagamento();
@@ -560,7 +1052,8 @@ class PosizioneDebitoriaServiceTest {
         pendenza.setStato(StatoPendenza.ESEGUITO);
 
         assertThatThrownBy(() -> service.annulla(codApplicazioneDi(posizione), service.idPosizioneDebitoriaPubblica(posizione),
-                id)).isInstanceOf(TransizioneStatoNonAmmessaException.class);
+                id)).isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .satisfies(caso(CasoRifiuto.STATO_NON_ANNULLABILE));
         assertThat(pendenza.getStato()).isEqualTo(StatoPendenza.ESEGUITO);
     }
 
@@ -618,7 +1111,8 @@ class PosizioneDebitoriaServiceTest {
         pendenza.setStato(StatoPendenza.ESEGUITO);
 
         assertThatThrownBy(() -> service.ripristina(idA2A, idPos, id))
-                .isInstanceOf(TransizioneStatoNonAmmessaException.class);
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .satisfies(nessunCaso());
         assertThat(pendenza.getStato()).isEqualTo(StatoPendenza.ESEGUITO);
     }
 
@@ -666,7 +1160,7 @@ class PosizioneDebitoriaServiceTest {
         posizione.setCodDocumento("pos-" + UUID.randomUUID().toString().substring(0, 8));
         posizione.setIdDominio(idDominioPer(DOMINIO_1));
         posizione.setDescrizione("test");
-        posizione.addSoggettoDebitore(soggettoDiProva());
+        posizione.addPdDebitore(pdDiProva());
         opzioneConPendenza(posizione, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "a");
         OpzionePagamento b = opzioneConPendenza(posizione, TipologiaOpzionePagamento.PIANO_RATEALE, "b1");
         opzioneConPendenza(b, "b2"); // seconda rata, per un piano rateale realistico
@@ -707,7 +1201,7 @@ class PosizioneDebitoriaServiceTest {
         posizione.setCodDocumento("pos-" + UUID.randomUUID().toString().substring(0, 8));
         posizione.setIdDominio(idDominioPer(DOMINIO_1));
         posizione.setDescrizione("test");
-        posizione.addSoggettoDebitore(soggettoDiProva());
+        posizione.addPdDebitore(pdDiProva());
         opzioneConPendenza(posizione, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "a");
         OpzionePagamento alternativa = opzioneConPendenza(posizione, TipologiaOpzionePagamento.PIANO_RATEALE, "b1");
         opzioneConPendenza(alternativa, "b2"); // seconda rata, per un piano rateale realistico
@@ -740,7 +1234,7 @@ class PosizioneDebitoriaServiceTest {
         posizione.setCodDocumento("pos-" + UUID.randomUUID().toString().substring(0, 8));
         posizione.setIdDominio(idDominioPer(DOMINIO_1));
         posizione.setDescrizione("test");
-        posizione.addSoggettoDebitore(soggettoDiProva());
+        posizione.addPdDebitore(pdDiProva());
         opzioneConPendenza(posizione, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "a");
         OpzionePagamento alternativa = opzioneConPendenza(posizione, TipologiaOpzionePagamento.PIANO_RATEALE, "b1");
         opzioneConPendenza(alternativa, "b2");
@@ -783,7 +1277,7 @@ class PosizioneDebitoriaServiceTest {
         posizione.setCodDocumento("pos-" + UUID.randomUUID().toString().substring(0, 8));
         posizione.setIdDominio(idDominioPer(DOMINIO_1));
         posizione.setDescrizione("test");
-        posizione.addSoggettoDebitore(soggettoDiProva());
+        posizione.addPdDebitore(pdDiProva());
         opzioneConPendenza(posizione, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "a");
         OpzionePagamento alternativa = opzioneConPendenza(posizione, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "b");
         PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
@@ -828,6 +1322,442 @@ class PosizioneDebitoriaServiceTest {
         assertThatThrownBy(() -> service.segnalaAnomalia(salvata.getIdApplicazione(), salvata.getIdDominio(),
                 salvata.getCodDocumento(), " "))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** Piano rateale di tre rate con SEND abilitato sulla prima e la quota memorizzata sulle prime due. */
+    private PosizioneDebitoria pianoConQuotaSend() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.PIANO_RATEALE);
+        opzioneConPendenza(posizione.getOpzioniPagamento().get(0), "2");
+        opzioneConPendenza(posizione.getOpzioniPagamento().get(0), "3");
+        posizione.getOpzioniPagamento().get(0).impostaNotificaSend(true, null);
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
+        List<Pendenza> rate = salvata.getOpzioniPagamento().get(0).getPendenze();
+        OffsetDateTime aggiornamento = OffsetDateTime.now();
+        rate.get(0).setSendImportoTotale(5.0);
+        rate.get(0).setSendDataAggiornamento(aggiornamento);
+        rate.get(1).setSendImportoTotale(5.0);
+        rate.get(1).setSendDataAggiornamento(aggiornamento);
+        return salvata;
+    }
+
+    private OpzionePagamento aggiornaNotificaSend(PosizioneDebitoria salvata, ModificaCampo<Boolean> abilitato,
+            ModificaCampo<String> nav) {
+        return service.aggiornaNotificaSend(codApplicazioneDi(salvata), service.idPosizioneDebitoriaPubblica(salvata),
+                salvata.getOpzioniPagamento().get(0).getIdOpzionePagamento(), abilitato, nav);
+    }
+
+    @Test
+    @DisplayName("aggiornaNotificaSend con un sendNav diverso toglie la quota SEND dalla prima rata e non dalle altre")
+    void aggiornaNotificaSendCambiaNavEInvalidaLaQuotaDellaPortatrice() {
+        PosizioneDebitoria salvata = pianoConQuotaSend();
+        List<Pendenza> rate = salvata.getOpzioniPagamento().get(0).getPendenze();
+
+        aggiornaNotificaSend(salvata, ModificaCampo.invariato(), ModificaCampo.imposta(NAV_SEND_ESTERNO));
+
+        assertThat(rate.get(0).getSendNav()).isEqualTo(NAV_SEND_ESTERNO);
+        assertThat(rate.get(0).getSendImportoTotale()).isNull();
+        assertThat(rate.get(0).getSendDataAggiornamento()).isNull();
+        assertThat(rate.get(1).getSendImportoTotale()).isEqualTo(5.0);
+    }
+
+    @Test
+    @DisplayName("aggiornaNotificaSend senza indicare il sendNav conserva quello salvato e la quota")
+    void aggiornaNotificaSendSenzaNavConservaQuelloSalvato() {
+        PosizioneDebitoria salvata = pianoConQuotaSend();
+        aggiornaNotificaSend(salvata, ModificaCampo.invariato(), ModificaCampo.imposta(NAV_SEND_ESTERNO));
+        List<Pendenza> rate = salvata.getOpzioniPagamento().get(0).getPendenze();
+        rate.get(0).setSendImportoTotale(6.0);
+
+        aggiornaNotificaSend(salvata, ModificaCampo.imposta(true), ModificaCampo.invariato());
+
+        assertThat(rate.get(0).getSendNav()).isEqualTo(NAV_SEND_ESTERNO);
+        assertThat(rate.get(0).getSendImportoTotale()).isEqualTo(6.0);
+    }
+
+    @Test
+    @DisplayName("aggiornaNotificaSend disabilitata azzera il NAV e la quota della pendenza che la portava")
+    void aggiornaNotificaSendDisabilitaEInvalidaLaQuota() {
+        PosizioneDebitoria salvata = pianoConQuotaSend();
+        aggiornaNotificaSend(salvata, ModificaCampo.invariato(), ModificaCampo.imposta(NAV_SEND_ESTERNO));
+        List<Pendenza> rate = salvata.getOpzioniPagamento().get(0).getPendenze();
+
+        aggiornaNotificaSend(salvata, ModificaCampo.imposta(false), ModificaCampo.invariato());
+
+        assertThat(salvata.getOpzioniPagamento().get(0).isSendAbilitato()).isFalse();
+        assertThat(rate.get(0).getSendNav()).isNull();
+        assertThat(rate.get(0).getSendImportoTotale()).isNull();
+    }
+
+    @Test
+    @DisplayName("aggiornaNotificaSend toglie la quota anche da una pendenza annullata, cosi' il ripristino non la riporta")
+    void aggiornaNotificaSendInvalidaLaQuotaDiUnaPendenzaAnnullata() {
+        PosizioneDebitoria salvata = pianoConQuotaSend();
+        String a2a = codApplicazioneDi(salvata);
+        String id = service.idPosizioneDebitoriaPubblica(salvata);
+        UUID opzione = salvata.getOpzioniPagamento().get(0).getIdOpzionePagamento();
+        List<Pendenza> rate = salvata.getOpzioniPagamento().get(0).getPendenze();
+        service.annulla(a2a, id, opzione);
+
+        aggiornaNotificaSend(salvata, ModificaCampo.imposta(false), ModificaCampo.invariato());
+        service.ripristina(a2a, id, opzione);
+
+        assertThat(rate.get(0).isSendAbilitato()).isFalse();
+        assertThat(rate.get(0).getSendImportoTotale()).isNull();
+        assertThat(rate.get(0).getSendDataAggiornamento()).isNull();
+    }
+
+    @Test
+    @DisplayName("la marcatura ACA usa l'offset del fuso alla data di pubblicazione, anche attraverso il cambio dell'ora")
+    void marcaturaAcaUsaIlFusoAllaDataDiPubblicazione() {
+        ZoneId roma = ZoneId.of("Europe/Rome");
+        PosizioneDebitoria posizione = new PosizioneDebitoria();
+
+        posizione.setDataPubblicazione(LocalDate.of(2026, 10, 26));
+        assertThat(PosizioneDebitoriaService.istanteModificaAca(posizione,
+                OffsetDateTime.parse("2026-10-23T10:00:00+02:00"), roma))
+                .isEqualTo(OffsetDateTime.parse("2026-10-26T00:00:00+01:00"));
+
+        posizione.setDataPubblicazione(LocalDate.of(2026, 3, 30));
+        assertThat(PosizioneDebitoriaService.istanteModificaAca(posizione,
+                OffsetDateTime.parse("2026-03-27T10:00:00+01:00"), roma))
+                .isEqualTo(OffsetDateTime.parse("2026-03-30T00:00:00+02:00"));
+
+        OffsetDateTime dopo = OffsetDateTime.parse("2026-10-27T10:00:00+01:00");
+        posizione.setDataPubblicazione(LocalDate.of(2026, 10, 26));
+        assertThat(PosizioneDebitoriaService.istanteModificaAca(posizione, dopo, roma)).isEqualTo(dopo);
+    }
+
+    @Test
+    @DisplayName("aggiornaNotificaSend non tocca la quota di una pendenza con una RPT (pagamento in corso)")
+    void aggiornaNotificaSendPreservaLaQuotaDiUnaPendenzaConRpt() {
+        PosizioneDebitoria salvata = pianoConQuotaSend();
+        em.flush();
+        List<Pendenza> rate = salvata.getOpzioniPagamento().get(0).getPendenze();
+        Rpt rpt = new Rpt();
+        rpt.setIdVersamento(rate.get(0).getId());
+        rpt.setIuv(rate.get(0).getIuv());
+        rpt.setIur("iur-send");
+        rpt.setCodDominio("DOMINIO_1");
+        rpt.setCodStazione("STAZIONE_1");
+        rpt.setCodMsgRichiesta("msg-send");
+        rpt.setStato("RPT_ATTIVATA");
+        rpt.setDataMsgRichiesta(OffsetDateTime.now());
+        rpt.setDataAggiornamentoStato(OffsetDateTime.now());
+        rpt.setVersione("RPTV2_RTV1");
+        em.persist(rpt);
+        em.flush();
+
+        aggiornaNotificaSend(salvata, ModificaCampo.invariato(), ModificaCampo.imposta(NAV_SEND_ESTERNO));
+
+        assertThat(rate.get(0).getSendNav()).isEqualTo(NAV_SEND_ESTERNO);
+        assertThat(rate.get(0).getSendImportoTotale()).isEqualTo(5.0);
+    }
+
+    @Test
+    @DisplayName("impostaNotificaSendPendenza valida il NAV, e se lo stato SEND cambia toglie la quota")
+    void impostaNotificaSendPendenzaValidaEInvalidaLaQuota() {
+        PosizioneDebitoria salvata = pianoConQuotaSend();
+        Pendenza prima = salvata.getOpzioniPagamento().get(0).getPendenze().get(0);
+
+        service.impostaNotificaSendPendenza(prima, true, prima.getSendNav());
+        assertThat(prima.getSendImportoTotale()).isEqualTo(5.0);
+
+        service.impostaNotificaSendPendenza(prima, true, NAV_SEND_ESTERNO);
+        assertThat(prima.getSendNav()).isEqualTo(NAV_SEND_ESTERNO);
+        assertThat(prima.getSendImportoTotale()).isNull();
+
+        assertThatThrownBy(() -> service.impostaNotificaSendPendenza(prima, true, "12"))
+                .isInstanceOf(ValidazioneNonSuperataException.class);
+
+        service.impostaNotificaSendPendenza(prima, false, NAV_SEND_ESTERNO);
+        assertThat(prima.isSendAbilitato()).isFalse();
+        assertThat(prima.getSendNav()).isNull();
+    }
+
+    @Test
+    @DisplayName("impostaNotificaSendPendenza rifiuta di abilitare la notifica su una pendenza che non e' la prima dell'opzione")
+    void impostaNotificaSendPendenzaRifiutaUnaPendenzaNonPrima() {
+        PosizioneDebitoria salvata = pianoConQuotaSend();
+        Pendenza seconda = salvata.getOpzioniPagamento().get(0).getPendenze().get(1);
+
+        assertThatThrownBy(() -> service.impostaNotificaSendPendenza(seconda, true, null))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .hasMessageContaining("prima pendenza");
+
+        service.impostaNotificaSendPendenza(seconda, false, null);
+        assertThat(seconda.isSendAbilitato()).isFalse();
+    }
+
+    @Test
+    @DisplayName("aggiornaNotificaSend rifiuta se una pendenza dell'opzione e' stata pagata")
+    void aggiornaNotificaSendRifiutaSeUnaPendenzaEPagata() {
+        PosizioneDebitoria salvata = pianoConQuotaSend();
+        salvata.getOpzioniPagamento().get(0).getPendenze().get(1).setStato(StatoPendenza.ESEGUITO);
+
+        assertThatThrownBy(() -> aggiornaNotificaSend(salvata, ModificaCampo.imposta(false), ModificaCampo.invariato()))
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class);
+    }
+
+    @Test
+    @DisplayName("aggiornaNotificaSend rifiuta un sendNav senza notifica abilitata o non valido")
+    void aggiornaNotificaSendRifiutaSendNavNonValido() {
+        PosizioneDebitoria salvata = pianoConQuotaSend();
+
+        assertThatThrownBy(() -> aggiornaNotificaSend(salvata, ModificaCampo.imposta(false),
+                ModificaCampo.imposta(NAV_SEND_ESTERNO))).isInstanceOf(ValidazioneNonSuperataException.class);
+        assertThatThrownBy(() -> aggiornaNotificaSend(salvata, ModificaCampo.invariato(),
+                ModificaCampo.imposta("1234"))).isInstanceOf(ValidazioneNonSuperataException.class);
+        assertThatThrownBy(() -> aggiornaNotificaSend(salvata, ModificaCampo.invariato(),
+                ModificaCampo.imposta(salvata.getOpzioniPagamento().get(0).getPendenze().get(0).getNumeroAvviso())))
+                .isInstanceOf(ValidazioneNonSuperataException.class);
+    }
+
+    @Test
+    @DisplayName("aggiungiPendenza non porta la notifica SEND sulla nuova pendenza, in nessuna tipologia di opzione")
+    void aggiungiPendenzaNonEreditaLaNotificaSend() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        OpzionePagamento piano = opzioneConPendenza(posizione, TipologiaOpzionePagamento.PIANO_RATEALE, "2");
+        posizione.getOpzioniPagamento().get(0).impostaNotificaSend(true, NAV_SEND_ESTERNO);
+        piano.impostaNotificaSend(true, null);
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
+        String a2a = codApplicazioneDi(salvata);
+        String id = service.idPosizioneDebitoriaPubblica(salvata);
+        OpzionePagamento unica = salvata.getOpzioniPagamento().get(0);
+        OpzionePagamento rateale = salvata.getOpzioniPagamento().get(1);
+
+        Pendenza nellaUnica = service.aggiungiPendenza(a2a, id, unica.getIdOpzionePagamento(),
+                DatiPendenza.da(nuovaPendenzaStandalone(salvata.getIdApplicazione(), "rata-3")));
+        Pendenza nelPiano = service.aggiungiPendenza(a2a, id, rateale.getIdOpzionePagamento(),
+                DatiPendenza.da(nuovaPendenzaStandalone(salvata.getIdApplicazione(), "seconda")));
+
+        assertThat(nellaUnica.isSendAbilitato()).isFalse();
+        assertThat(nellaUnica.getSendNav()).isNull();
+        assertThat(nelPiano.isSendAbilitato()).isFalse();
+        assertThat(unica.isSendAbilitato()).isTrue();
+        assertThat(unica.getSendNav()).isEqualTo(NAV_SEND_ESTERNO);
+    }
+
+    @Test
+    @DisplayName("crea rifiuta una data di pubblicazione oltre i giorni massimi dalla data corrente")
+    void creaRifiutaDataPubblicazioneOltreIlLimite() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        posizione.setDataPubblicazione(LocalDate.now().plusDays(8));
+
+        assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(posizione)))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .hasMessageContaining("7 giorni")
+                .satisfies(caso(CasoRifiuto.DATA_PUBBLICAZIONE_OLTRE_LIMITE));
+    }
+
+    @Test
+    @DisplayName("crea accetta una data di pubblicazione al limite dei giorni massimi")
+    void creaAccettaDataPubblicazioneAlLimite() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        posizione.setDataPubblicazione(LocalDate.now().plusDays(7));
+
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
+
+        assertThat(service.isPubblicata(salvata)).isFalse();
+    }
+
+    @Test
+    @DisplayName("crea rifiuta una data di pubblicazione non antecedente alla scadenza di una pendenza")
+    void creaRifiutaDataPubblicazioneNonAntecedenteAllaScadenza() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.PIANO_RATEALE);
+        opzioneConPendenza(posizione.getOpzioniPagamento().get(0), "2");
+        posizione.setDataPubblicazione(LocalDate.now().plusDays(3));
+        List<Pendenza> rate = posizione.getOpzioniPagamento().get(0).getPendenze();
+        rate.get(0).setDataScadenzaAvviso(OffsetDateTime.now().plusDays(3));
+        rate.get(1).setDataScadenzaAvviso(OffsetDateTime.now().plusDays(60));
+
+        assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(posizione)))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .hasMessageContaining("antecedente alla scadenza")
+                .satisfies(caso(CasoRifiuto.DATA_PUBBLICAZIONE_NON_ANTECEDENTE_SCADENZA));
+    }
+
+    @Test
+    @DisplayName("la scadenza dell'opzione vincola le pendenze senza scadenza dell'avviso, e le pendenze senza scadenza non vincolano")
+    void scadenzaDellOpzioneVincolaLaDataDiPubblicazione() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        posizione.setDataPubblicazione(LocalDate.now().plusDays(3));
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
+        assertThat(salvata.getDataPubblicazione()).isNotNull();
+
+        PosizioneDebitoria conScadenzaOpzione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        conScadenzaOpzione.setDataPubblicazione(LocalDate.now().plusDays(3));
+        conScadenzaOpzione.getOpzioniPagamento().get(0).setDataScadenza(LocalDate.now().plusDays(3));
+        assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(conScadenzaOpzione)))
+                .isInstanceOf(ValidazioneNonSuperataException.class);
+    }
+
+    @Test
+    @DisplayName("aggiungiOpzionePagamento con scadenza anteriore alla data di pubblicazione salvata e' rifiutata")
+    void aggiungiOpzionePagamentoRifiutaLaScadenzaControLaDataSalvata() {
+        LocalDate oggi = LocalDate.now();
+        PosizioneDebitoria posizione = posizioneConDueDebitoriEOpzioniDaAggiungere(oggi);
+
+        assertThatThrownBy(() -> service.aggiungiOpzionePagamento(codApplicazioneDi(posizione),
+                service.idPosizioneDebitoriaPubblica(posizione), comandoOpzioniScadenti(oggi)))
+                .isInstanceOf(ValidazioneNonSuperataException.class);
+    }
+
+    @Test
+    @DisplayName("aggiungiOpzionePagamento con la data di pubblicazione valida le scadenze contro la data finale")
+    void aggiungiOpzionePagamentoConDataPubblicazioneValidaLoStatoFinale() {
+        LocalDate oggi = LocalDate.now();
+        PosizioneDebitoria posizione = posizioneConDueDebitoriEOpzioniDaAggiungere(oggi);
+
+        service.aggiungiOpzionePagamento(codApplicazioneDi(posizione),
+                service.idPosizioneDebitoriaPubblica(posizione), comandoOpzioniScadenti(oggi),
+                ModificaCampo.imposta(oggi.plusDays(1)));
+
+        assertThat(posizione.getDataPubblicazione()).isEqualTo(oggi.plusDays(1));
+        assertThat(posizione.getDataUltimaModificaAca().toLocalDate()).isEqualTo(oggi.plusDays(1));
+        assertThat(posizione.getOpzioniPagamento()).flatExtracting(OpzionePagamento::getPendenze)
+                .isNotEmpty()
+                .allSatisfy(p -> assertThat(p.getDataUltimaModificaAca().toLocalDate()).isEqualTo(oggi.plusDays(1)));
+    }
+
+    @Test
+    @DisplayName("aggiungiPendenza con una nuova data di pubblicazione riallinea la marcatura ACA di tutte le pendenze")
+    void aggiungiPendenzaConDataPubblicazioneRiallineaLeMarcatureAca() {
+        LocalDate oggi = LocalDate.now();
+        PosizioneDebitoria da = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        da.setDataPubblicazione(oggi.plusDays(5));
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(da));
+        assertThat(salvata.getOpzioniPagamento().get(0).getPendenze().get(0).getDataUltimaModificaAca().toLocalDate())
+                .isEqualTo(oggi.plusDays(5));
+
+        service.aggiungiPendenza(codApplicazioneDi(salvata), service.idPosizioneDebitoriaPubblica(salvata),
+                salvata.getOpzioniPagamento().get(0).getIdOpzionePagamento(),
+                DatiPendenza.da(nuovaPendenzaStandalone(salvata.getIdApplicazione(), "rata-aca")),
+                ModificaCampo.imposta(oggi.plusDays(1)));
+
+        assertThat(salvata.getOpzioniPagamento().get(0).getPendenze()).hasSize(2)
+                .allSatisfy(p -> assertThat(p.getDataUltimaModificaAca().toLocalDate()).isEqualTo(oggi.plusDays(1)));
+    }
+
+    private PosizioneDebitoria posizioneConDueDebitoriEOpzioniDaAggiungere(LocalDate oggi) {
+        PosizioneDebitoria da = posizioneConDueDebitori();
+        da.setDataPubblicazione(oggi.plusDays(5));
+        return service.crea(DatiPosizioneDebitoria.da(da));
+    }
+
+    private java.util.List<DatiOpzionePagamentoDebitore> comandoOpzioniScadenti(LocalDate oggi) {
+        OpzionePagamento perG = opzioneDaAggiungere("nuova-g", "400000000000000002");
+        perG.setDataScadenza(oggi.plusDays(2));
+        OpzionePagamento perM = opzioneDaAggiungere("nuova-m", "400000000000000001");
+        perM.setDataScadenza(oggi.plusDays(2));
+        return java.util.List.of(
+                new DatiOpzionePagamentoDebitore(GIOVANNA, DatiOpzionePagamento.da(perG)),
+                new DatiOpzionePagamentoDebitore(MARIO, DatiOpzionePagamento.da(perM)));
+    }
+
+    @Test
+    @DisplayName("aggiornaPendenza con la data di pubblicazione valida le scadenze contro la data finale")
+    void aggiornaPendenzaConDataPubblicazioneValidaLoStatoFinale() {
+        LocalDate oggi = LocalDate.now();
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        posizione.setDataPubblicazione(oggi.plusDays(5));
+        posizione.getOpzioniPagamento().get(0).getPendenze().get(0)
+                .setDataScadenzaAvviso(oggi.plusDays(6).atStartOfDay().atOffset(java.time.ZoneOffset.UTC));
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
+        Pendenza pendenza = salvata.getOpzioniPagamento().get(0).getPendenze().get(0);
+        AggiornamentoPendenza base = AggiornamentoPendenza.da(pendenza);
+        AggiornamentoPendenza anticipata = new AggiornamentoPendenza(base.idPendenza(), base.idTipoPendenza(),
+                base.idTipoVersamento(), base.codificaIuvTipoPendenza(), base.importo(), base.numeroAvviso(),
+                base.dataValidita(), oggi.plusDays(2).atStartOfDay().atOffset(java.time.ZoneOffset.UTC),
+                base.voci(), base.causale());
+        String a2a = codApplicazioneDi(salvata);
+
+        assertThatThrownBy(() -> service.aggiornaPendenza(a2a, pendenza.getIdPendenza(), anticipata))
+                .isInstanceOf(ValidazioneNonSuperataException.class);
+
+        Pendenza aggiornata = service.aggiornaPendenza(a2a, pendenza.getIdPendenza(), anticipata,
+                ModificaCampo.imposta(oggi.plusDays(1)));
+
+        assertThat(aggiornata.getOpzionePagamento().getPosizioneDebitoria().getDataPubblicazione())
+                .isEqualTo(oggi.plusDays(1));
+    }
+
+    @Test
+    @DisplayName("la causale si salva e si legge in chiaro, senza codifica (govpay#929)")
+    void causaleInChiaro() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        posizione.getOpzioniPagamento().get(0).getPendenze().get(0).setCausaleVersamento("Rata città – € «prova»");
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
+        Pendenza pendenza = salvata.getOpzioniPagamento().get(0).getPendenze().get(0);
+        String a2a = codApplicazioneDi(salvata);
+        em.flush();
+        em.clear();
+
+        Pendenza letta = service.trovaPendenzaPerIdentificativo(a2a, pendenza.getIdPendenza()).orElseThrow();
+        assertThat(letta.getCausaleVersamento()).isEqualTo("Rata città – € «prova»");
+        assertThat(AggiornamentoPendenza.da(letta).causale()).isEqualTo("Rata città – € «prova»");
+
+        // Un testo che somiglia al vecchio formato "01 " + base64 resta com'e'.
+        AggiornamentoPendenza base = AggiornamentoPendenza.da(letta);
+        service.aggiornaPendenza(a2a, pendenza.getIdPendenza(), new AggiornamentoPendenza(base.idPendenza(),
+                base.idTipoPendenza(), base.idTipoVersamento(), base.codificaIuvTipoPendenza(), base.importo(),
+                base.numeroAvviso(), base.dataValidita(), base.dataScadenzaAvviso(), base.voci(), "01 VEFSSSAyMDI2"));
+        em.flush();
+        em.clear();
+
+        assertThat(service.trovaPendenzaPerIdentificativo(a2a, pendenza.getIdPendenza()).orElseThrow()
+                .getCausaleVersamento()).isEqualTo("01 VEFSSSAyMDI2");
+    }
+
+    @Test
+    @DisplayName("aggiorna rifiuta una data di pubblicazione futura su una posizione gia' pubblicata")
+    void aggiornaRifiutaDataFuturaSuPosizionePubblicata() {
+        PosizioneDebitoria salvata = service.crea(
+                DatiPosizioneDebitoria.da(posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA)));
+
+        assertThatThrownBy(() -> service.aggiorna(codApplicazioneDi(salvata),
+                service.idPosizioneDebitoriaPubblica(salvata), new AggiornamentoPosizioneDebitoria(
+                        ModificaCampo.invariato(), ModificaCampo.imposta(LocalDate.now().plusDays(2)))))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .hasMessageContaining("gia' pubblicata")
+                .satisfies(caso(CasoRifiuto.DATA_PUBBLICAZIONE_FUTURA_SU_PUBBLICATA));
+    }
+
+    @Test
+    @DisplayName("aggiorna sposta la data di una posizione non ancora pubblicata e la marca per ACA alla nuova data")
+    void aggiornaSpostaLaDataEMarcaAcaAllaNuovaData() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        posizione.setDataPubblicazione(LocalDate.now().plusDays(2));
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
+        LocalDate nuova = LocalDate.now().plusDays(5);
+
+        service.aggiorna(codApplicazioneDi(salvata), service.idPosizioneDebitoriaPubblica(salvata),
+                new AggiornamentoPosizioneDebitoria(ModificaCampo.invariato(), ModificaCampo.imposta(nuova)));
+
+        assertThat(salvata.getDataPubblicazione()).isEqualTo(nuova);
+        assertThat(salvata.getDataUltimaModificaAca().toLocalDate()).isEqualTo(nuova);
+        assertThat(salvata.getOpzioniPagamento().get(0).getPendenze().get(0).getDataUltimaModificaAca().toLocalDate())
+                .isEqualTo(nuova);
+    }
+
+    @Test
+    @DisplayName("crea marca per ACA all'inizio del giorno di pubblicazione, e a adesso senza data di pubblicazione")
+    void creaMarcaAcaAllaDataDiPubblicazione() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        LocalDate pubblicazione = LocalDate.now().plusDays(2);
+        posizione.setDataPubblicazione(pubblicazione);
+        PosizioneDebitoria futura = service.crea(DatiPosizioneDebitoria.da(posizione));
+
+        assertThat(futura.getDataUltimaModificaAca().toLocalDate()).isEqualTo(pubblicazione);
+        assertThat(futura.getDataUltimaModificaAca().toLocalTime()).isEqualTo(java.time.LocalTime.MIDNIGHT);
+    }
+
+    @Test
+    @DisplayName("crea senza data di pubblicazione marca per ACA a adesso")
+    void creaSenzaDataDiPubblicazioneMarcaAcaAdesso() {
+        PosizioneDebitoria immediata = service.crea(
+                DatiPosizioneDebitoria.da(posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA)));
+
+        assertThat(immediata.getDataUltimaModificaAca().toLocalDate()).isEqualTo(LocalDate.now());
     }
 
     @Test
@@ -922,7 +1852,7 @@ class PosizioneDebitoriaServiceTest {
         em.clear();
 
         PosizioneDebitoria aggiornata = service.aggiorna(codApplicazioneDi(posizione), service.idPosizioneDebitoriaPubblica(posizione),
-                new AggiornamentoPosizioneDebitoria(ModificaCampo.imposta("nuova descrizione"), ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.invariato()));
+                new AggiornamentoPosizioneDebitoria(ModificaCampo.imposta("nuova descrizione"), ModificaCampo.invariato()));
 
         assertThat(aggiornata.getDescrizione()).isEqualTo("nuova descrizione");
         assertThat(aggiornata.getDataUltimoAggiornamento()).isNotNull();
@@ -938,59 +1868,24 @@ class PosizioneDebitoriaServiceTest {
     }
 
     @Test
-    @DisplayName("aggiorna rivalida l'aggregato: rifiuta uno svuotamento di soggettiDebitori")
-    void aggiornaRifiutaSoggettiDebitoriVuoti() {
+    @DisplayName("aggiorna non tocca i debitori e le loro opzioni")
+    void aggiornaNonTocaDebitori() {
         PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA)));
-
-        assertThatThrownBy(() -> service.aggiorna(codApplicazioneDi(posizione), service.idPosizioneDebitoriaPubblica(posizione),
-                conSoggetti(java.util.List.of())))
-                .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("soggetto debitore");
-    }
-
-    @Test
-    @DisplayName("aggiorna sostituisce soggettiDebitori: il vecchio soggetto e' rimosso (orphanRemoval), "
-            + "il nuovo ha ordine assegnato in base alla posizione nella lista")
-    void aggiornaSostituisceSoggettiDebitori() {
-        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA)));
+        Long idPdDebitore = posizione.getPdDebitori().get(0).getId();
+        Long idDebitore = posizione.getPdDebitori().get(0).getDebitore().getId();
         em.flush();
         em.clear();
 
         service.aggiorna(codApplicazioneDi(posizione), service.idPosizioneDebitoriaPubblica(posizione),
-                conSoggetti(java.util.List.of(soggettoDiProva2(), soggettoDiProva())));
+                new AggiornamentoPosizioneDebitoria(ModificaCampo.imposta("nuova descrizione"), ModificaCampo.invariato()));
         em.flush();
         em.clear();
 
         PosizioneDebitoria riletta = em.find(PosizioneDebitoria.class, posizione.getId());
-        assertThat(riletta.getSoggettiDebitori()).hasSize(2);
-        assertThat(riletta.getSoggettiDebitori().get(0).getIdentificativo())
-                .isEqualTo(soggettoDiProva2().getIdentificativo());
-        assertThat(riletta.getSoggettiDebitori().get(1).getIdentificativo())
-                .isEqualTo(soggettoDiProva().getIdentificativo());
-    }
-
-    @Test
-    @DisplayName("aggiorna assegna automaticamente navNotifica se il patch attiva notificaSend "
-            + "senza specificarlo esplicitamente (stessa regola di crea)")
-    void aggiornaAssegnaNavNotificaAutomaticamente() {
-        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA)));
-        String numeroAvviso = posizione.getOpzioniPagamento().get(0).getPendenze().get(0).getNumeroAvviso();
-
-        PosizioneDebitoria aggiornata = service.aggiorna(codApplicazioneDi(posizione), service.idPosizioneDebitoriaPubblica(posizione),
-                new AggiornamentoPosizioneDebitoria(ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.imposta(true), ModificaCampo.invariato(), ModificaCampo.invariato()));
-
-        assertThat(aggiornata.getNavNotifica()).isEqualTo(numeroAvviso);
-    }
-
-    @Test
-    @DisplayName("aggiorna rifiuta un navNotifica che non corrisponde al numeroAvviso di alcuna pendenza")
-    void aggiornaRifiutaNavNotificaNonCorrispondente() {
-        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA)));
-
-        assertThatThrownBy(() -> service.aggiorna(codApplicazioneDi(posizione), service.idPosizioneDebitoriaPubblica(posizione),
-                new AggiornamentoPosizioneDebitoria(ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.imposta("999999999999999999"), ModificaCampo.invariato())))
-                .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("navNotifica");
+        assertThat(riletta.getPdDebitori()).hasSize(1);
+        assertThat(riletta.getPdDebitori().get(0).getId()).isEqualTo(idPdDebitore);
+        assertThat(riletta.getPdDebitori().get(0).getDebitore().getId()).isEqualTo(idDebitore);
+        assertThat(riletta.getOpzioniPagamento()).hasSize(1);
     }
 
     @Test
@@ -1005,7 +1900,7 @@ class PosizioneDebitoriaServiceTest {
 
         OpzionePagamento nuova = service.aggiungiOpzionePagamento(codApplicazioneDi(posizione),
                 service.idPosizioneDebitoriaPubblica(posizione),
-                DatiOpzionePagamento.da(nuovaOpzioneStandalone(1L, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "nuova")));
+                perMario(nuovaOpzioneStandalone(1L, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "nuova"))).get(0);
 
         assertThat(nuova.getIdOpzionePagamento()).isNotNull();
         assertThat(nuova.getStato()).isEqualTo(StatoOpzionePagamento.DISPONIBILE);
@@ -1033,7 +1928,7 @@ class PosizioneDebitoriaServiceTest {
 
         OpzionePagamento nuova = service.aggiungiOpzionePagamento(codApplicazioneDi(posizione),
                 service.idPosizioneDebitoriaPubblica(posizione),
-                DatiOpzionePagamento.da(nuovaOpzioneStandalone(1L, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "nuova")));
+                perMario(nuovaOpzioneStandalone(1L, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "nuova"))).get(0);
 
         assertThat(nuova.getPendenze().get(0).getNumeroRata()).isEqualTo(1);
         assertThat(nuova.getPendenze().get(0).getVoci().get(0).getIndice()).isEqualTo(1);
@@ -1044,7 +1939,7 @@ class PosizioneDebitoriaServiceTest {
     @DisplayName("aggiungiOpzionePagamento solleva RisorsaNonTrovataException per una posizione inesistente")
     void aggiungiOpzionePagamentoRisorsaInesistente() {
         assertThatThrownBy(() -> service.aggiungiOpzionePagamento("A2A-INESISTENTE", "pos-inesistente",
-                DatiOpzionePagamento.da(nuovaOpzioneStandalone(1L, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "x"))))
+                perMario(nuovaOpzioneStandalone(1L, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "x"))))
                 .isInstanceOf(RisorsaNonTrovataException.class);
     }
 
@@ -1058,7 +1953,7 @@ class PosizioneDebitoriaServiceTest {
 
         assertThatThrownBy(() -> service.aggiungiOpzionePagamento(codApplicazioneDi(posizione),
                 service.idPosizioneDebitoriaPubblica(posizione),
-                DatiOpzionePagamento.da(((java.util.function.Supplier<OpzionePagamento>) () -> {
+                perMario(((java.util.function.Supplier<OpzionePagamento>) () -> {
                     OpzionePagamento opzione = nuovaOpzioneStandalone(1L,
                             TipologiaOpzionePagamento.SOLUZIONE_UNICA, "duplicata");
                     opzione.getPendenze().get(0).setNumeroAvviso(numeroAvvisoEsistente);
@@ -1066,7 +1961,8 @@ class PosizioneDebitoriaServiceTest {
                     return opzione;
                 }).get())))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("numeroAvviso");
+                .hasMessageContaining("numeroAvviso")
+                .satisfies(caso(CasoRifiuto.NUMERO_AVVISO_GIA_USATO));
     }
 
     @Test
@@ -1079,7 +1975,7 @@ class PosizioneDebitoriaServiceTest {
 
         assertThatThrownBy(() -> service.aggiungiOpzionePagamento(codApplicazioneDi(posizione),
                 service.idPosizioneDebitoriaPubblica(posizione),
-                DatiOpzionePagamento.da(nuovaOpzioneStandalone(1L, TipologiaOpzionePagamento.SOLUZIONE_UNICA,
+                perMario(nuovaOpzioneStandalone(1L, TipologiaOpzionePagamento.SOLUZIONE_UNICA,
                         "dopo-attivazione"))))
                 .isInstanceOf(TransizioneStatoNonAmmessaException.class)
                 .hasMessageContaining("ATTIVATA");
@@ -1095,7 +1991,7 @@ class PosizioneDebitoriaServiceTest {
 
         assertThatThrownBy(() -> service.aggiungiOpzionePagamento(codApplicazioneDi(posizione),
                 service.idPosizioneDebitoriaPubblica(posizione),
-                DatiOpzionePagamento.da(((java.util.function.Supplier<OpzionePagamento>) () -> {
+                perMario(((java.util.function.Supplier<OpzionePagamento>) () -> {
                     OpzionePagamento opzione = nuovaOpzioneStandalone(1L,
                             TipologiaOpzionePagamento.SOLUZIONE_UNICA, "id-duplicato");
                     opzione.getPendenze().get(0).setIdPendenza(idPendenzaEsistente);
@@ -1199,7 +2095,7 @@ class PosizioneDebitoriaServiceTest {
         posizioneBDaCreare.setCodDocumento("pos-" + suffissoB);
         posizioneBDaCreare.setIdDominio(idDominioPer(DOMINIO_1));
         posizioneBDaCreare.setDescrizione("test");
-        posizioneBDaCreare.addSoggettoDebitore(soggettoDiProva());
+        posizioneBDaCreare.addPdDebitore(pdDiProva());
         opzioneConPendenza(posizioneBDaCreare, TipologiaOpzionePagamento.SOLUZIONE_UNICA, suffissoB);
         PosizioneDebitoria posizioneB = service.crea(DatiPosizioneDebitoria.da(posizioneBDaCreare));
         UUID idOpzioneDiB = posizioneB.getOpzioniPagamento().get(0).getIdOpzionePagamento();
@@ -1222,7 +2118,7 @@ class PosizioneDebitoriaServiceTest {
         seconda.setCodDocumento("pos-id-pendenza-duplicato");
         seconda.setIdDominio(idDominioPer(DOMINIO_1));
         seconda.setDescrizione("test");
-        seconda.addSoggettoDebitore(soggettoDiProva());
+        seconda.addPdDebitore(pdDiProva());
         OpzionePagamento opzione = opzioneConPendenza(seconda, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "altra");
         opzione.getPendenze().get(0).setIdPendenza(idPendenzaEsistente);
 
@@ -1313,9 +2209,12 @@ class PosizioneDebitoriaServiceTest {
         posizioneA.setCodDocumento("pos-cerca-1");
         posizioneA.setIdDominio(idDominioPer(DOMINIO_1));
         posizioneA.setDescrizione("test");
-        posizioneA.addSoggettoDebitore(soggettoDiProva2()); // primo debitore diverso
-        posizioneA.addSoggettoDebitore(soggettoDiProva()); // debitore cercato, non il primo
-        opzioneConPendenza(posizioneA, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "1");
+        PdDebitore primoDiverso = pdDiProva2();
+        PdDebitore cercato = pdDiProva();
+        posizioneA.addPdDebitore(primoDiverso); // primo debitore diverso
+        posizioneA.addPdDebitore(cercato); // debitore cercato, non il primo
+        opzioneConPendenza(primoDiverso, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "1");
+        opzioneConPendenza(cercato, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "4");
         service.crea(DatiPosizioneDebitoria.da(posizioneA));
 
         PosizioneDebitoria posizioneB = new PosizioneDebitoria();
@@ -1323,7 +2222,7 @@ class PosizioneDebitoriaServiceTest {
         posizioneB.setCodDocumento("pos-cerca-2");
         posizioneB.setIdDominio(idDominioPer(DOMINIO_1));
         posizioneB.setDescrizione("test");
-        posizioneB.addSoggettoDebitore(soggettoDiProva());
+        posizioneB.addPdDebitore(pdDiProva());
         opzioneConPendenza(posizioneB, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "2");
         service.crea(DatiPosizioneDebitoria.da(posizioneB));
 
@@ -1332,7 +2231,7 @@ class PosizioneDebitoriaServiceTest {
         posizioneAltroDebitore.setCodDocumento("pos-cerca-3");
         posizioneAltroDebitore.setIdDominio(idDominioPer(DOMINIO_1));
         posizioneAltroDebitore.setDescrizione("test");
-        posizioneAltroDebitore.addSoggettoDebitore(soggettoDiProva2());
+        posizioneAltroDebitore.addPdDebitore(pdDiProva2());
         opzioneConPendenza(posizioneAltroDebitore, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "3");
         service.crea(DatiPosizioneDebitoria.da(posizioneAltroDebitore));
 
@@ -1353,7 +2252,7 @@ class PosizioneDebitoriaServiceTest {
             posizione.setCodDocumento("pos-pag-" + i);
             posizione.setIdDominio(idDominioPer(DOMINIO_1));
             posizione.setDescrizione("test");
-            posizione.addSoggettoDebitore(soggettoDiProva());
+            posizione.addPdDebitore(pdDiProva());
             opzioneConPendenza(posizione, TipologiaOpzionePagamento.SOLUZIONE_UNICA, String.valueOf(i));
             service.crea(DatiPosizioneDebitoria.da(posizione));
         }
@@ -1380,7 +2279,7 @@ class PosizioneDebitoriaServiceTest {
             posizione.setCodDocumento("pos-off-" + i);
             posizione.setIdDominio(idDominioPer(DOMINIO_1));
             posizione.setDescrizione("test");
-            posizione.addSoggettoDebitore(soggettoDiProva());
+            posizione.addPdDebitore(pdDiProva());
             opzioneConPendenza(posizione, TipologiaOpzionePagamento.SOLUZIONE_UNICA, String.valueOf(i));
             service.crea(DatiPosizioneDebitoria.da(posizione));
         }
@@ -1401,7 +2300,7 @@ class PosizioneDebitoriaServiceTest {
         posizioneDominio1.setCodDocumento("pos-nav-dominio1");
         posizioneDominio1.setIdDominio(idDominioPer(DOMINIO_1));
         posizioneDominio1.setDescrizione("test");
-        posizioneDominio1.addSoggettoDebitore(soggettoDiProva());
+        posizioneDominio1.addPdDebitore(pdDiProva());
         Pendenza pendenzaDominio1 = opzioneConPendenza(posizioneDominio1, TipologiaOpzionePagamento.SOLUZIONE_UNICA,
                 "nav-1").getPendenze().get(0);
         pendenzaDominio1.setNumeroAvviso("300000000000000001");
@@ -1413,7 +2312,7 @@ class PosizioneDebitoriaServiceTest {
         posizioneDominio2.setCodDocumento("pos-nav-dominio2");
         posizioneDominio2.setIdDominio(idDominioPer(DOMINIO_2));
         posizioneDominio2.setDescrizione("test");
-        posizioneDominio2.addSoggettoDebitore(soggettoDiProva());
+        posizioneDominio2.addPdDebitore(pdDiProva());
         Pendenza pendenzaDominio2 = opzioneConPendenza(posizioneDominio2, TipologiaOpzionePagamento.SOLUZIONE_UNICA,
                 "nav-2").getPendenze().get(0);
         pendenzaDominio2.setNumeroAvviso("300000000000000001"); // stesso NAV, dominio diverso: M13
@@ -1445,8 +2344,8 @@ class PosizioneDebitoriaServiceTest {
         posizione.setCodDocumento("pos-non-pubblicata");
         posizione.setIdDominio(idDominioPer(DOMINIO_1));
         posizione.setDescrizione("test");
-        posizione.setDataPubblicazione(LocalDate.now().plusDays(30));
-        posizione.addSoggettoDebitore(soggettoDiProva());
+        posizione.setDataPubblicazione(LocalDate.now().plusDays(3));
+        posizione.addPdDebitore(pdDiProva());
         opzioneConPendenza(posizione, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "1");
         PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
 
@@ -1487,8 +2386,8 @@ class PosizioneDebitoriaServiceTest {
         nonPubblicata.setCodDocumento("pos-cp-non-pubblicata");
         nonPubblicata.setIdDominio(idDominioPer(DOMINIO_1));
         nonPubblicata.setDescrizione("test");
-        nonPubblicata.setDataPubblicazione(LocalDate.now().plusDays(30));
-        nonPubblicata.addSoggettoDebitore(soggettoDiProva());
+        nonPubblicata.setDataPubblicazione(LocalDate.now().plusDays(3));
+        nonPubblicata.addPdDebitore(pdDiProva());
         opzioneConPendenza(nonPubblicata, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "1");
         service.crea(DatiPosizioneDebitoria.da(nonPubblicata));
 
@@ -1509,8 +2408,8 @@ class PosizioneDebitoriaServiceTest {
         posizione.setCodDocumento("pos-cpp-non-pubblicata");
         posizione.setIdDominio(idDominioPer(DOMINIO_1));
         posizione.setDescrizione("test");
-        posizione.setDataPubblicazione(LocalDate.now().plusDays(30));
-        posizione.addSoggettoDebitore(soggettoDiProva());
+        posizione.setDataPubblicazione(LocalDate.now().plusDays(3));
+        posizione.addPdDebitore(pdDiProva());
         OpzionePagamento opzione = opzioneConPendenza(posizione, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "1");
         String numeroAvviso = opzione.getPendenze().get(0).getNumeroAvviso();
         service.crea(DatiPosizioneDebitoria.da(posizione));
@@ -1519,6 +2418,27 @@ class PosizioneDebitoriaServiceTest {
                 null, OffsetPageRequest.of(0, 10));
 
         assertThat(risultato.numeroRisultatiTotali()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("cercaPendenzeFiltrate con nonPubblicata separa le pendenze di una posizione con data di pubblicazione futura")
+    void cercaPendenzeFiltrateSeparaLeNonPubblicate() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        posizione.setDataPubblicazione(LocalDate.now().plusDays(3));
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
+        String a2a = codApplicazioneDi(salvata);
+        FiltriPendenze nessuno = FiltriPendenze.nessuno();
+
+        assertThat(service.cercaPendenzeFiltrate(a2a, nessuno, OffsetPageRequest.of(0, 10))
+                .numeroRisultatiTotali()).isEqualTo(1);
+        assertThat(service.cercaPendenzeFiltrate(a2a, filtroNonPubblicata(true), OffsetPageRequest.of(0, 10))
+                .numeroRisultatiTotali()).isEqualTo(1);
+        assertThat(service.cercaPendenzeFiltrate(a2a, filtroNonPubblicata(false), OffsetPageRequest.of(0, 10))
+                .numeroRisultatiTotali()).isZero();
+    }
+
+    private static FiltriPendenze filtroNonPubblicata(boolean nonPubblicata) {
+        return new FiltriPendenze(null, null, null, null, null, null, null, null, null, null, null, nonPubblicata);
     }
 
     @Test
@@ -1582,7 +2502,7 @@ class PosizioneDebitoriaServiceTest {
         prima.setCodDocumento("pos-nav-dup-1");
         prima.setIdDominio(idDominioPer(DOMINIO_1));
         prima.setDescrizione("test");
-        prima.addSoggettoDebitore(soggettoDiProva());
+        prima.addPdDebitore(pdDiProva());
         Pendenza pendenzaPrima = opzioneConPendenza(prima, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "1")
                 .getPendenze().get(0);
         pendenzaPrima.setNumeroAvviso("300000000000000042");
@@ -1594,7 +2514,7 @@ class PosizioneDebitoriaServiceTest {
         seconda.setCodDocumento("pos-nav-dup-2");
         seconda.setIdDominio(idDominioPer(DOMINIO_1)); // stesso dominio della prima
         seconda.setDescrizione("test");
-        seconda.addSoggettoDebitore(soggettoDiProva());
+        seconda.addPdDebitore(pdDiProva());
         Pendenza pendenzaSeconda = opzioneConPendenza(seconda, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "2")
                 .getPendenze().get(0);
         pendenzaSeconda.setNumeroAvviso("300000000000000042"); // stesso NAV, stesso dominio: rifiutato
@@ -1602,7 +2522,8 @@ class PosizioneDebitoriaServiceTest {
 
         assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(seconda)))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining("300000000000000042");
+                .hasMessageContaining("300000000000000042")
+                .satisfies(caso(CasoRifiuto.NUMERO_AVVISO_GIA_USATO));
     }
 
     @Test
@@ -1640,7 +2561,7 @@ class PosizioneDebitoriaServiceTest {
         terza.setCodDocumento("pos-nav-condiviso-terza");
         terza.setIdDominio(idDominio); // stesso dominio delle due pendenze migrate
         terza.setDescrizione("test");
-        terza.addSoggettoDebitore(soggettoDiProva());
+        terza.addPdDebitore(pdDiProva());
         Pendenza pendenzaTerza = opzioneConPendenza(terza, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "3")
                 .getPendenze().get(0);
         pendenzaTerza.setNumeroAvviso(numeroAvvisoCondiviso); // gia' usato da 2 pendenze, non da 1
@@ -1664,7 +2585,7 @@ class PosizioneDebitoriaServiceTest {
         prima.setCodDocumento("pos-duplicata");
         prima.setIdDominio(idDominioPer(DOMINIO_1));
         prima.setDescrizione("test");
-        prima.addSoggettoDebitore(soggettoDiProva());
+        prima.addPdDebitore(pdDiProva());
         opzioneConPendenza(prima, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "1");
         service.crea(DatiPosizioneDebitoria.da(prima));
 
@@ -1673,7 +2594,7 @@ class PosizioneDebitoriaServiceTest {
         seconda.setCodDocumento("pos-duplicata"); // stesso codDocumento+idApplicazione, dominio diverso
         seconda.setIdDominio(idDominioPer(DOMINIO_2));
         seconda.setDescrizione("test");
-        seconda.addSoggettoDebitore(soggettoDiProva());
+        seconda.addPdDebitore(pdDiProva());
         opzioneConPendenza(seconda, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "2");
 
         PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(seconda));
@@ -1707,7 +2628,7 @@ class PosizioneDebitoriaServiceTest {
         prima.setCodDocumento("pos-race-stesso-dominio");
         prima.setIdDominio(idDominioPer(DOMINIO_1));
         prima.setDescrizione("test");
-        prima.addSoggettoDebitore(soggettoDiProva());
+        prima.addPdDebitore(pdDiProva());
         opzioneConPendenza(prima, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "1");
         service.crea(DatiPosizioneDebitoria.da(prima));
 
@@ -1716,7 +2637,7 @@ class PosizioneDebitoriaServiceTest {
         seconda.setCodDocumento("pos-race-stesso-dominio"); // stesso idA2A+idPosizioneDebitoria
         seconda.setIdDominio(idDominioPer(DOMINIO_1)); // stesso dominio della prima: viola anche unique_documenti_1
         seconda.setDescrizione("test");
-        seconda.addSoggettoDebitore(soggettoDiProva());
+        seconda.addPdDebitore(pdDiProva());
         opzioneConPendenza(seconda, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "2");
 
         // Forza il controllo preliminare a non vedere il duplicato gia' presente, simulando
@@ -1740,15 +2661,15 @@ class PosizioneDebitoriaServiceTest {
         posizione.setCodDocumento("pos-senza-campi-debitore");
         posizione.setIdDominio(idDominioPer(DOMINIO_1));
         posizione.setDescrizione("test");
-        posizione.addSoggettoDebitore(soggettoDiProva());
+        posizione.addPdDebitore(pdDiProva());
 
         OpzionePagamento opzione = new OpzionePagamento();
         opzione.setTipologia(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
-        posizione.addOpzionePagamento(opzione);
+        posizione.getPdDebitori().get(0).addOpzionePagamento(opzione);
 
         // Costruita come farebbe il bean converter del livello API: nessun setDebitoreXxx/
         // setSrcDebitoreIdentificativo, quelli non fanno parte dello schema Pendenza dello
-        // YAML v3 (il debitore vero sta su soggettiDebitori).
+        // YAML v3 (il debitore vero sta su pdDebitori).
         Pendenza pendenza = new Pendenza();
         pendenza.setIdApplicazione(posizione.getIdApplicazione());
         pendenza.setIdPendenza("pendenza-senza-campi-debitore");
@@ -1764,9 +2685,9 @@ class PosizioneDebitoriaServiceTest {
         PosizioneDebitoria creata = service.crea(DatiPosizioneDebitoria.da(posizione));
         Pendenza pendenzaCreata = creata.getOpzioniPagamento().get(0).getPendenze().get(0);
 
-        assertThat(pendenzaCreata.getDebitoreIdentificativo()).isEqualTo("VEDERE_SOGGETTI_DEBITORI");
-        assertThat(pendenzaCreata.getDebitoreAnagrafica()).isEqualTo("Vedere tabella soggetti_debitori");
-        assertThat(pendenzaCreata.getSrcDebitoreIdentificativo()).isEqualTo("VEDERE_SOGGETTI_DEBITORI");
+        assertThat(pendenzaCreata.getDebitoreIdentificativo()).isEqualTo("VEDERE_DEBITORI");
+        assertThat(pendenzaCreata.getDebitoreAnagrafica()).isEqualTo("Vedere tabella debitori");
+        assertThat(pendenzaCreata.getSrcDebitoreIdentificativo()).isEqualTo("VEDERE_DEBITORI");
     }
 
     // ── aggiornaPendenza ─────────────────────────────────────────────────────
@@ -1935,7 +2856,8 @@ class PosizioneDebitoriaServiceTest {
         assertThatThrownBy(() -> aggiornaPendenzaDaDati(codApplicazioneDi(posizione), "pendenza-1",
                 p -> p.getVoci().get(0).setIdTributo(99L)))
                 .isInstanceOf(TransizioneStatoNonAmmessaException.class)
-                .hasMessageContaining("non puo' cambiare il riferimento");
+                .hasMessageContaining("non puo' cambiare il riferimento")
+                .satisfies(caso(CasoRifiuto.TRIBUTO_VOCE_MODIFICATO));
     }
 
     /**
@@ -1957,7 +2879,8 @@ class PosizioneDebitoriaServiceTest {
                 p -> p.setNumeroAvviso("999999999999999999")))
                 .isInstanceOf(TransizioneStatoNonAmmessaException.class)
                 .hasMessageContaining("numeroAvviso")
-                .hasMessageContaining(numeroAvvisoOriginale);
+                .hasMessageContaining(numeroAvvisoOriginale)
+                .satisfies(caso(CasoRifiuto.NUMERO_AVVISO_MODIFICATO));
     }
 
     @Test
@@ -1972,7 +2895,7 @@ class PosizioneDebitoriaServiceTest {
         conNav.setCodDocumento("pos-nav-prima-assegnazione-1");
         conNav.setIdDominio(idDominioPer(DOMINIO_1));
         conNav.setDescrizione("test");
-        conNav.addSoggettoDebitore(soggettoDiProva());
+        conNav.addPdDebitore(pdDiProva());
         opzioneConPendenza(conNav, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "1")
                 .getPendenze().get(0).setNumeroAvviso(numeroAvvisoEsistente);
         service.crea(DatiPosizioneDebitoria.da(conNav));
@@ -1982,7 +2905,7 @@ class PosizioneDebitoriaServiceTest {
         senzaNav.setCodDocumento("pos-nav-prima-assegnazione-2");
         senzaNav.setIdDominio(idDominioPer(DOMINIO_1)); // stesso dominio della prima
         senzaNav.setDescrizione("test");
-        senzaNav.addSoggettoDebitore(soggettoDiProva());
+        senzaNav.addPdDebitore(pdDiProva());
         opzioneConPendenza(senzaNav, TipologiaOpzionePagamento.SOLUZIONE_UNICA, "2"); // NAV iniziale diverso
         PosizioneDebitoria creata = service.crea(DatiPosizioneDebitoria.da(senzaNav));
         Pendenza pendenzaSenzaNav = creata.getOpzioniPagamento().get(0).getPendenze().get(0);
@@ -1993,7 +2916,8 @@ class PosizioneDebitoriaServiceTest {
         assertThatThrownBy(() -> aggiornaPendenzaDaDati(codApplicazioneDi(creata), pendenzaSenzaNav.getIdPendenza(),
                 p -> p.setNumeroAvviso(numeroAvvisoEsistente)))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
-                .hasMessageContaining(numeroAvvisoEsistente);
+                .hasMessageContaining(numeroAvvisoEsistente)
+                .satisfies(caso(CasoRifiuto.NUMERO_AVVISO_GIA_USATO));
     }
 
     /**
@@ -2094,32 +3018,39 @@ class PosizioneDebitoriaServiceTest {
         posizione.setCodDocumento("pos-" + suffisso);
         posizione.setIdDominio(idDominioPer(DOMINIO_1));
         posizione.setDescrizione("test");
-        posizione.addSoggettoDebitore(soggettoDiProva());
+        posizione.addPdDebitore(pdDiProva());
         opzioneConPendenza(posizione, tipologia, "1");
         return posizione;
     }
 
-    private SoggettoDebitore soggettoDiProva() {
-        SoggettoDebitore soggetto = new SoggettoDebitore();
-        soggetto.setTipo(TipoSoggetto.F);
-        soggetto.setIdentificativo("RSSMRA80A01H501U");
-        soggetto.setAnagrafica("Mario Rossi");
-        return soggetto;
+    private PdDebitore pdDiProva() {
+        return pdDebitore(TipoSoggetto.F, "RSSMRA80A01H501U", "Mario Rossi");
     }
 
-    private SoggettoDebitore soggettoDiProva2() {
-        SoggettoDebitore soggetto = new SoggettoDebitore();
-        soggetto.setTipo(TipoSoggetto.F);
-        soggetto.setIdentificativo("VRDGNN80A01H501W");
-        soggetto.setAnagrafica("Giovanna Verdi");
-        return soggetto;
+    private PdDebitore pdDiProva2() {
+        return pdDebitore(TipoSoggetto.F, "VRDGNN80A01H501W", "Giovanna Verdi");
+    }
+
+    private PdDebitore pdDebitore(TipoSoggetto tipo, String identificativo, String anagrafica) {
+        Debitore debitore = new Debitore();
+        debitore.setTipo(tipo);
+        debitore.setIdentificativo(identificativo);
+        debitore.setAnagrafica(anagrafica);
+        PdDebitore pd = new PdDebitore();
+        pd.setDebitore(debitore);
+        return pd;
     }
 
     private OpzionePagamento opzioneConPendenza(PosizioneDebitoria posizione, TipologiaOpzionePagamento tipologia,
             String suffisso) {
+        return opzioneConPendenza(posizione.getPdDebitori().get(0), tipologia, suffisso);
+    }
+
+    private OpzionePagamento opzioneConPendenza(PdDebitore pdDebitore, TipologiaOpzionePagamento tipologia,
+            String suffisso) {
         OpzionePagamento opzione = new OpzionePagamento();
         opzione.setTipologia(tipologia);
-        posizione.addOpzionePagamento(opzione);
+        pdDebitore.addOpzionePagamento(opzione);
         opzioneConPendenza(opzione, suffisso);
         return opzione;
     }
@@ -2186,7 +3117,7 @@ class PosizioneDebitoriaServiceTest {
         datiOpzione.setStato(StatoOpzionePagamento.ANNULLATA);
         datiOpzione.getPendenze().get(0).setStato(StatoPendenza.ANNULLATO);
         OpzionePagamento aggiunta = service.aggiungiOpzionePagamento(codApplicazioneDi(posizione),
-                service.idPosizioneDebitoriaPubblica(posizione), DatiOpzionePagamento.da(datiOpzione));
+                service.idPosizioneDebitoriaPubblica(posizione), perMario(datiOpzione)).get(0);
         Pendenza datiPendenza = nuovaPendenzaStandalone(999L, "seconda");
         datiPendenza.setStato(StatoPendenza.ESEGUITO);
         Pendenza pendenza = service.aggiungiPendenza(codApplicazioneDi(posizione),
@@ -2207,12 +3138,10 @@ class PosizioneDebitoriaServiceTest {
         PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(sorgente));
         service.aggiorna(codApplicazioneDi(posizione), service.idPosizioneDebitoriaPubblica(posizione),
                 new AggiornamentoPosizioneDebitoria(ModificaCampo.imposta("nuova descrizione"),
-                        ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.invariato(),
                         ModificaCampo.invariato()));
         assertThat(posizione.getDataPubblicazione()).isEqualTo(data);
         service.aggiorna(codApplicazioneDi(posizione), service.idPosizioneDebitoriaPubblica(posizione),
-                new AggiornamentoPosizioneDebitoria(ModificaCampo.invariato(), ModificaCampo.imposta(null),
-                        ModificaCampo.invariato(), ModificaCampo.invariato(), ModificaCampo.invariato()));
+                new AggiornamentoPosizioneDebitoria(ModificaCampo.invariato(), ModificaCampo.imposta(null)));
         assertThat(posizione.getDataPubblicazione()).isNull();
         assertThat(posizione.getDescrizione()).isEqualTo("nuova descrizione");
     }
@@ -2256,10 +3185,56 @@ class PosizioneDebitoriaServiceTest {
         assertThat(aggiornata.getVoci().get(0).getDescrizione()).isEqualTo("aggiornata");
     }
 
-    private static AggiornamentoPosizioneDebitoria conSoggetti(java.util.List<SoggettoDebitore> soggetti) {
-        return new AggiornamentoPosizioneDebitoria(ModificaCampo.invariato(), ModificaCampo.invariato(),
-                ModificaCampo.invariato(), ModificaCampo.invariato(),
-                ModificaCampo.imposta(soggetti.stream().map(DatiSoggettoDebitore::da).toList()));
+    @Test
+    @DisplayName("aggiornaPendenza identifica il cambio di IBAN di accredito di una voce esistente")
+    void aggiornaPendenzaIdentificaIlCambioIbanDiAccredito() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA)));
+        em.flush();
+        em.clear();
+
+        assertThatThrownBy(() -> aggiornaPendenzaDaDati(codApplicazioneDi(posizione), "pendenza-1",
+                p -> p.getVoci().get(0).setIdIbanAccredito(99L)))
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .satisfies(caso(CasoRifiuto.IBAN_ACCREDITO_VOCE_MODIFICATO));
+    }
+
+    @Test
+    @DisplayName("aggiornaPendenza identifica una voce ripetuta nella richiesta")
+    void aggiornaPendenzaIdentificaLaVoceRipetuta() {
+        PosizioneDebitoria posizione = service.crea(DatiPosizioneDebitoria.da(posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA)));
+        em.flush();
+        em.clear();
+
+        assertThatThrownBy(() -> aggiornaPendenzaDaDati(codApplicazioneDi(posizione), "pendenza-1",
+                p -> p.addVocePendenza(ApplicatoreComandi.pendenza(DatiPendenza.da(p)).getVoci().get(0))))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .satisfies(caso(CasoRifiuto.VOCE_DUPLICATA));
+    }
+
+    @Test
+    @DisplayName("aggiornaPendenza identifica uno stato che non consente l'aggiornamento")
+    void aggiornaPendenzaIdentificaLoStatoNonAggiornabile() {
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA)));
+        service.registraEsitoPendenza(codApplicazioneDi(salvata), "pendenza-1", StatoPendenza.ESEGUITO);
+
+        assertThatThrownBy(() -> aggiornaPendenzaDaDati(codApplicazioneDi(salvata), "pendenza-1", p -> { }))
+                .isInstanceOf(TransizioneStatoNonAmmessaException.class)
+                .satisfies(caso(CasoRifiuto.STATO_NON_AGGIORNABILE));
+    }
+
+    @Test
+    @DisplayName("aggiornaNotificaSend identifica un sendNav senza la notifica SEND abilitata")
+    void aggiornaNotificaSendIdentificaIlNavSenzaNotifica() {
+        PosizioneDebitoria salvata = pianoConQuotaSend();
+
+        assertThatThrownBy(() -> aggiornaNotificaSend(salvata, ModificaCampo.imposta(false),
+                ModificaCampo.imposta(NAV_SEND_ESTERNO)))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .satisfies(caso(CasoRifiuto.NAV_SEND_SENZA_NOTIFICA));
+    }
+
+    private static java.util.List<DatiOpzionePagamentoDebitore> perMario(OpzionePagamento opzione) {
+        return java.util.List.of(new DatiOpzionePagamentoDebitore("RSSMRA80A01H501U", DatiOpzionePagamento.da(opzione)));
     }
 
     /** Prepara un comando da una COPIA non gestita: il service non riceve callback o entity. */
