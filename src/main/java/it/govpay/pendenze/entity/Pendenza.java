@@ -199,16 +199,11 @@ public class Pendenza {
     private String descrizioneStato;
 
     /**
-     * Causale della pendenza nel formato codificato legacy (es. {@code "01 "+base64}, vedi
-     * {@code it.govpay.model.Versamento.Causale} del monolite) — colonna legacy gia'
-     * esistente. Mai decodificata qui: resta nel formato con cui il legacy la scrive/legge
-     * perche' {@code govpay-aca-batch} ha gia' una vista ({@code sql/&lt;dialetto&gt;/
-     * create-db.sql}, {@code v_versamenti_gpd}) che la decodifica da sola assumendo quel
-     * formato — decodificarla qui romperebbe quella vista. Codificata/decodificata da
-     * {@code CausaleVersamentoCodec} (stesso package), usato dal comando ({@code DatiPendenza}/
-     * {@code AggiornamentoPendenza}, che espongono il testo in chiaro) e dai mapper delle API
-     * (v2 e v3-nativa) in lettura. Distinta da {@code PosizioneDebitoria.descrizione}
-     * (condivisa dall'intera posizione): questa e' testo per la singola pendenza.
+     * Causale della pendenza, in chiaro: dalla 3.10 il core la salva come testo e la patch
+     * 3.10.0 converte il vecchio formato {@code "01 "+base64} (link-it/govpay#929). Colonna
+     * legacy gia' esistente, letta cosi' com'e' anche dalla vista {@code v_versamenti_gpd} di
+     * {@code govpay-aca-batch}. Distinta da {@code PosizioneDebitoria.descrizione} (condivisa
+     * dall'intera posizione): questa e' testo per la singola pendenza.
      */
     @Column(name = "causale_versamento", length = 1024)
     private String causaleVersamento;

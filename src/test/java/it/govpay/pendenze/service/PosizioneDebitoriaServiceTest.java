@@ -1682,6 +1682,33 @@ class PosizioneDebitoriaServiceTest {
     }
 
     @Test
+    @DisplayName("la causale si salva e si legge in chiaro, senza codifica (govpay#929)")
+    void causaleInChiaro() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        posizione.getOpzioniPagamento().get(0).getPendenze().get(0).setCausaleVersamento("Rata città – € «prova»");
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
+        Pendenza pendenza = salvata.getOpzioniPagamento().get(0).getPendenze().get(0);
+        String a2a = codApplicazioneDi(salvata);
+        em.flush();
+        em.clear();
+
+        Pendenza letta = service.trovaPendenzaPerIdentificativo(a2a, pendenza.getIdPendenza()).orElseThrow();
+        assertThat(letta.getCausaleVersamento()).isEqualTo("Rata città – € «prova»");
+        assertThat(AggiornamentoPendenza.da(letta).causale()).isEqualTo("Rata città – € «prova»");
+
+        // Un testo che somiglia al vecchio formato "01 " + base64 resta com'e'.
+        AggiornamentoPendenza base = AggiornamentoPendenza.da(letta);
+        service.aggiornaPendenza(a2a, pendenza.getIdPendenza(), new AggiornamentoPendenza(base.idPendenza(),
+                base.idTipoPendenza(), base.idTipoVersamento(), base.codificaIuvTipoPendenza(), base.importo(),
+                base.numeroAvviso(), base.dataValidita(), base.dataScadenzaAvviso(), base.voci(), "01 VEFSSSAyMDI2"));
+        em.flush();
+        em.clear();
+
+        assertThat(service.trovaPendenzaPerIdentificativo(a2a, pendenza.getIdPendenza()).orElseThrow()
+                .getCausaleVersamento()).isEqualTo("01 VEFSSSAyMDI2");
+    }
+
+    @Test
     @DisplayName("aggiorna rifiuta una data di pubblicazione futura su una posizione gia' pubblicata")
     void aggiornaRifiutaDataFuturaSuPosizionePubblicata() {
         PosizioneDebitoria salvata = service.crea(

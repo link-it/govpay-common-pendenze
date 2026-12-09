@@ -229,8 +229,8 @@ class BloccoPosizioneTest {
     }
 
     private String causale(String idPendenza) {
-        return tx.execute(s -> CausaleVersamentoCodec.decode(service
-                .trovaPendenzaPerIdentificativo(idA2A, idPendenza).orElseThrow().getCausaleVersamento()));
+        return tx.execute(s -> service
+                .trovaPendenzaPerIdentificativo(idA2A, idPendenza).orElseThrow().getCausaleVersamento());
     }
 
     private Object aggiorna(String idPendenza, String causale) {
