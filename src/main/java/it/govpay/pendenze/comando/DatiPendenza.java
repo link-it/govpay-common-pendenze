@@ -21,7 +21,7 @@ public record DatiPendenza(
         String numeroAvviso,
         String iuv,
         OffsetDateTime dataValidita,
-        OffsetDateTime dataScadenzaAvviso,
+        OffsetDateTime dataScadenza,
         List<DatiVocePendenza> voci,
         String causale) {
     public DatiPendenza {
@@ -38,7 +38,7 @@ public record DatiPendenza(
                 e.getNumeroAvviso(),
                 e.getIuv(),
                 e.getDataValidita(),
-                e.getDataScadenzaAvviso(),
+                e.getDataScadenza(),
                 e.getVoci().stream().map(DatiVocePendenza::da).toList(),
                 e.getCausaleVersamento());
     }

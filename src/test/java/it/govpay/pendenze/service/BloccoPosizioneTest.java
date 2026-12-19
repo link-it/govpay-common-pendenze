@@ -239,7 +239,7 @@ class BloccoPosizioneTest {
                 service.trovaPendenzaPerIdentificativo(idA2A, idPendenza).orElseThrow());
         return service.aggiornaPendenza(idA2A, idPendenza, new AggiornamentoPendenza(base.idPendenza(),
                 base.idTipoPendenza(), base.idTipoVersamento(), base.codificaIuvTipoPendenza(), base.importo(),
-                base.numeroAvviso(), base.dataValidita(), base.dataScadenzaAvviso(), base.voci(), causale));
+                base.numeroAvviso(), base.dataValidita(), base.dataScadenza(), base.voci(), causale));
     }
 
     /**

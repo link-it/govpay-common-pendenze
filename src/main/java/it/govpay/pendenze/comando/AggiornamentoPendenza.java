@@ -20,7 +20,7 @@ public record AggiornamentoPendenza(
         double importo,
         String numeroAvviso,
         OffsetDateTime dataValidita,
-        OffsetDateTime dataScadenzaAvviso,
+        OffsetDateTime dataScadenza,
         List<DatiVocePendenza> voci,
         String causale) {
     public AggiornamentoPendenza {
@@ -36,7 +36,7 @@ public record AggiornamentoPendenza(
                 e.getImporto(),
                 e.getNumeroAvviso(),
                 e.getDataValidita(),
-                e.getDataScadenzaAvviso(),
+                e.getDataScadenza(),
                 e.getVoci().stream().map(DatiVocePendenza::da).toList(),
                 e.getCausaleVersamento());
     }

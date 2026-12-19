@@ -65,7 +65,7 @@ final class ApplicatoreComandi {
         e.setNumeroAvviso(dati.numeroAvviso());
         e.setIuv(dati.iuv());
         e.setDataValidita(dati.dataValidita());
-        e.setDataScadenzaAvviso(dati.dataScadenzaAvviso());
+        e.setDataScadenza(dati.dataScadenza());
         e.setCausaleVersamento(dati.causale());
         dati.voci().forEach(v -> e.addVocePendenza(vocePendenza(v)));
         e.setStato(StatoPendenza.NON_ESEGUITO);

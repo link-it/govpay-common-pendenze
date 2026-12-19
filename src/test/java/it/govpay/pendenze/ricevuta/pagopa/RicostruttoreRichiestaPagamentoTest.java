@@ -81,11 +81,11 @@ class RicostruttoreRichiestaPagamentoTest {
     }
 
     @Test
-    @DisplayName("dueDate usa dataScadenzaAvviso solo se dataValidita e' assente")
-    void dueDateUsaScadenzaAvvisoSoloSeValiditaAssente() throws Exception {
+    @DisplayName("dueDate usa dataScadenza solo se dataValidita e' assente")
+    void dueDateUsaScadenzaSoloSeValiditaAssente() throws Exception {
         PaSendRTReq paSendRTReq = JaxbUtils.toPaSendRTReqRT(fixture("rt-v2-ok.xml"));
         Pendenza pendenza = new Pendenza();
-        pendenza.setDataScadenzaAvviso(OffsetDateTime.of(2026, 11, 20, 0, 0, 0, 0, ZoneOffset.UTC));
+        pendenza.setDataScadenza(OffsetDateTime.of(2026, 11, 20, 0, 0, 0, 0, ZoneOffset.UTC));
 
         var ctPaymentPA = RicostruttoreRichiestaPagamento.ricostruisci(paSendRTReq, pendenza, null);
 

@@ -166,7 +166,7 @@ public final class RicostruttoreRichiestaPagamento {
 
     /**
      * Stessa catena di fallback di {@code CtPaymentPABuilder.calcolaDueDate} nel monolite:
-     * {@code dataValidita} → {@code dataScadenzaAvviso} → {@code dataCreazione +}
+     * {@code dataValidita} → {@code dataScadenza} → {@code dataCreazione +}
      * {@code numeroGiorniValiditaPendenzaSenzaData} (se fornito dal chiamante) →
      * {@link #NESSUNA_SCADENZA_NOTA}. Il livello intermedio e' passato esplicitamente invece
      * di essere letto da una configurazione propria: questa libreria non ha un proprio
@@ -177,8 +177,8 @@ public final class RicostruttoreRichiestaPagamento {
         if (pendenza.getDataValidita() != null) {
             return pendenza.getDataValidita().toLocalDate();
         }
-        if (pendenza.getDataScadenzaAvviso() != null) {
-            return pendenza.getDataScadenzaAvviso().toLocalDate();
+        if (pendenza.getDataScadenza() != null) {
+            return pendenza.getDataScadenza().toLocalDate();
         }
         if (numeroGiorniValiditaPendenzaSenzaData != null) {
             return pendenza.getDataCreazione().toLocalDate().plusDays(numeroGiorniValiditaPendenzaSenzaData);

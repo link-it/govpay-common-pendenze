@@ -315,11 +315,11 @@ public class Pendenza {
     private OffsetDateTime dataValidita;
 
     /**
-     * Se assente, si usa la scadenza dell'opzione di pagamento (semantica dello YAML v3).
+     * Scadenza della pendenza: oltre questa data non e' piu' pagabile.
      * Mappata su {@code versamenti.data_scadenza} ({@code TIMESTAMP} in produzione, non DATE).
      */
     @Column(name = "data_scadenza")
-    private OffsetDateTime dataScadenzaAvviso;
+    private OffsetDateTime dataScadenza;
 
     /** Valorizzata da questa libreria: fa prendere in carico la pendenza dal batch ACA. */
     @Column(name = "data_ultima_modifica_aca")
@@ -711,12 +711,12 @@ public class Pendenza {
         this.dataValidita = dataValidita;
     }
 
-    public OffsetDateTime getDataScadenzaAvviso() {
-        return dataScadenzaAvviso;
+    public OffsetDateTime getDataScadenza() {
+        return dataScadenza;
     }
 
-    public void setDataScadenzaAvviso(OffsetDateTime dataScadenzaAvviso) {
-        this.dataScadenzaAvviso = dataScadenzaAvviso;
+    public void setDataScadenza(OffsetDateTime dataScadenza) {
+        this.dataScadenza = dataScadenza;
     }
 
     public OffsetDateTime getDataUltimaModificaAca() {
