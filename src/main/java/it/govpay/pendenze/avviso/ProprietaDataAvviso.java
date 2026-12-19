@@ -15,9 +15,11 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>Gli altri campi sono ignorati. Un JSON assente, vuoto, malformato o che non e' un oggetto,
  * come un valore non riconoscibile, vale "dato assente": nessuna eccezione.</p>
  *
- * <p>La data e' il giorno scritto, senza fuso orario. Formati letti: {@code yyyy-MM-dd}
- * seguito da un eventuale orario, anche con secondi, millisecondi e fuso (il core scrive
- * {@code yyyy-MM-dd'T'HH:mm}), oppure l'array {@code [anno, mese, giorno]}.</p>
+ * <p>La data e' il giorno scritto, senza fuso orario. Formati letti: {@code yyyy-MM-dd},
+ * facoltativamente seguito da {@code 'T'HH:mm}, con secondi, frazione di secondo e fuso
+ * ({@code Z}, {@code +hh}, {@code +hhmm} o {@code +hh:mm}) — il core scrive
+ * {@code yyyy-MM-dd'T'HH:mm} — oppure l'array {@code [anno, mese, giorno]}. Ogni altro testo
+ * vale dato assente.</p>
  */
 record ProprietaDataAvviso(Boolean nascondiDataScadenzaAvviso, LocalDate dataScadenzaAvviso) {
 
@@ -25,7 +27,8 @@ record ProprietaDataAvviso(Boolean nascondiDataScadenzaAvviso, LocalDate dataSca
 
     private static final String CAMPO_NASCONDI = "nascondiDataScadenzaAvviso";
     private static final String CAMPO_DATA = "dataScandenzaAvviso";
-    private static final Pattern GIORNO_INIZIALE = Pattern.compile("^(\\d{4}-\\d{2}-\\d{2})(?:\\D.*)?$");
+    private static final Pattern GIORNO_CON_ORARIO = Pattern.compile("^(\\d{4}-\\d{2}-\\d{2})"
+            + "(?:T(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d{1,9})?)?(?:Z|[+-]\\d{2}(?::?[0-5]\\d)?)?)?$");
     private static final ObjectMapper OBJECT_MAPPER = JsonMapper.builder().build();
 
     static ProprietaDataAvviso da(String proprietaJson) {
@@ -53,7 +56,7 @@ record ProprietaDataAvviso(Boolean nascondiDataScadenzaAvviso, LocalDate dataSca
         }
         try {
             if (nodo.isString()) {
-                var corrispondenza = GIORNO_INIZIALE.matcher(nodo.stringValue().trim());
+                var corrispondenza = GIORNO_CON_ORARIO.matcher(nodo.stringValue());
                 return corrispondenza.matches() ? LocalDate.parse(corrispondenza.group(1)) : null;
             }
             if (nodo.isArray() && nodo.size() == 3 && nodo.get(0).isInt() && nodo.get(1).isInt()

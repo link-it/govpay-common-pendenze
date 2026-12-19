@@ -57,9 +57,12 @@ public interface PendenzaRepository extends JpaRepository<Pendenza, Long>, JpaSp
      * {@code ESEGUITO_SENZA_RPT}, per lo stato v2 {@code INCASSATA}) — {@code null} per non
      * usare la seconda alternativa. <b>{@code scaduta}</b>: {@code null} nessun filtro sulla
      * scadenza, altrimenti {@code true}/{@code false} filtra le pendenze
-     * {@code NON_ESEGUITO} rispettivamente scadute/non scadute rispetto a
-     * {@code oggiInizioGiorno} (mezzanotte del giorno corrente, stessa soglia di
-     * {@code PendenzaV2Mapper#isScaduta}: scaduta solo dal giorno DOPO la data di scadenza).</p>
+     * {@code NON_ESEGUITO} rispettivamente scadute/non scadute: e' scaduta la pendenza con la
+     * scadenza propria anteriore a {@code oggiInizioGiorno} (mezzanotte del giorno corrente,
+     * stessa soglia di {@code PendenzaV2Mapper#isScaduta}) oppure la cui opzione di pagamento
+     * ha la scadenza anteriore a {@code oggi}: scaduta solo dal giorno DOPO la data di
+     * scadenza. E' la stessa regola di {@code Scadenze#risolviDataScadenzaEffettiva}, che la query
+     * non puo' chiamare.</p>
      *
      * <p><b>{@code nonPubblicata}</b>: {@code null} nessun filtro; {@code true} solo le pendenze
      * la cui posizione ha una {@code dataPubblicazione} successiva a {@code oggi}; {@code false}
@@ -92,10 +95,14 @@ public interface PendenzaRepository extends JpaRepository<Pendenza, Long>, JpaSp
             + "     or p.stato = :statoVersamentoAlternativo) "
             + "and (:statoPagamento is null or p.statoPagamento = :statoPagamento) "
             + "and (:scaduta is null "
-            + "     or (:scaduta = true and p.dataScadenza is not null "
+            + "     or (:scaduta = true and ((p.dataScadenza is not null "
             + "         and p.dataScadenza < :oggiInizioGiorno) "
+            + "         or exists (select 1 from OpzionePagamento s where s.id = p.opzionePagamento.id "
+            + "             and s.dataScadenza < :oggi))) "
             + "     or (:scaduta = false and (p.dataScadenza is null "
-            + "         or p.dataScadenza >= :oggiInizioGiorno))) "
+            + "         or p.dataScadenza >= :oggiInizioGiorno) "
+            + "         and not exists (select 1 from OpzionePagamento s where s.id = p.opzionePagamento.id "
+            + "             and s.dataScadenza < :oggi))) "
             + "and (:nonPubblicata is null "
             + "     or (:nonPubblicata = true and exists (select 1 from OpzionePagamento q "
             + "         where q.id = p.opzionePagamento.id and q.pdDebitore.posizioneDebitoria.dataPubblicazione > :oggi)) "

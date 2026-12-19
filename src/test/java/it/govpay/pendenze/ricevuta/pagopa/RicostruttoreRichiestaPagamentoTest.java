@@ -93,6 +93,21 @@ class RicostruttoreRichiestaPagamentoTest {
     }
 
     @Test
+    @DisplayName("dueDate senza dataValidita usa la prima scadenza tra pendenza e opzione")
+    void dueDateUsaLaScadenzaPiuVicinaTraPendenzaEOpzione() throws Exception {
+        PaSendRTReq paSendRTReq = JaxbUtils.toPaSendRTReqRT(fixture("rt-v2-ok.xml"));
+        Pendenza pendenza = new Pendenza();
+        pendenza.setDataScadenza(OffsetDateTime.of(2026, 11, 30, 0, 0, 0, 0, ZoneOffset.UTC));
+        it.govpay.pendenze.entity.OpzionePagamento opzione = new it.govpay.pendenze.entity.OpzionePagamento();
+        opzione.setDataScadenza(LocalDate.of(2026, 10, 31));
+        pendenza.setOpzionePagamento(opzione);
+
+        var ctPaymentPA = RicostruttoreRichiestaPagamento.ricostruisci(paSendRTReq, pendenza, null);
+
+        assertThat(ctPaymentPA.getDueDate()).isEqualTo(LocalDate.of(2026, 10, 31));
+    }
+
+    @Test
     @DisplayName("dueDate usa dataCreazione + numeroGiorniValiditaPendenzaSenzaData solo se validita'/scadenza sono entrambe assenti")
     void dueDateUsaGiorniValiditaConfiguratiComeFallbackIntermedio() throws Exception {
         PaSendRTReq paSendRTReq = JaxbUtils.toPaSendRTReqRT(fixture("rt-v2-ok.xml"));

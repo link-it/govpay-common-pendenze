@@ -21,6 +21,9 @@ class ProprietaDataAvvisoTest {
             "{\"dataScandenzaAvviso\":\"2026-12-31T00:00:00\"}",
             "{\"dataScandenzaAvviso\":\"2026-12-31T00:00:00.000+0100\"}",
             "{\"dataScandenzaAvviso\":\"2026-12-31T23:30:00Z\"}",
+            "{\"dataScandenzaAvviso\":\"2026-12-31T23:30:00+01:00\"}",
+            "{\"dataScandenzaAvviso\":\"2026-12-31T23:30+01\"}",
+            "{\"dataScandenzaAvviso\":\"2026-12-31T23:59:59.123456\"}",
             "{\"dataScandenzaAvviso\":[2026,12,31]}" })
     @DisplayName("la data e' il giorno scritto, nei formati del core e del wrapper v2")
     void leggeIlGiornoScritto(String json) {
@@ -49,7 +52,11 @@ class ProprietaDataAvvisoTest {
     @NullSource
     @ValueSource(strings = { "", "   ", "non e' json", "{\"dataScandenzaAvviso\":", "[]", "\"testo\"", "42", "{}",
             "{\"dataScandenzaAvviso\":null}", "{\"dataScandenzaAvviso\":\"\"}",
-            "{\"dataScandenzaAvviso\":\"31/12/2026\"}", "{\"dataScandenzaAvviso\":\"2026-13-45\"}",
+            "{\"dataScandenzaAvviso\":\"31/12/2026\"}", "{\"dataScandenzaAvviso\":\"2026-12-31pippo\"}",
+            "{\"dataScandenzaAvviso\":\"2026-12-31T99:99\"}", "{\"dataScandenzaAvviso\":\"2026-12-31T24:00\"}",
+            "{\"dataScandenzaAvviso\":\"2026-12-31T00:00pippo\"}", "{\"dataScandenzaAvviso\":\"2026-12-31T00\"}",
+            "{\"dataScandenzaAvviso\":\"2026-12-31/2027-01-01\"}", "{\"dataScandenzaAvviso\":\"2026-12-31 00:00\"}",
+            "{\"dataScandenzaAvviso\":\" 2026-12-31 \"}", "{\"dataScandenzaAvviso\":\"2026-13-45\"}",
             "{\"dataScandenzaAvviso\":[2026,13,45]}", "{\"dataScandenzaAvviso\":[2026,12]}",
             "{\"dataScandenzaAvviso\":[\"2026\",\"12\",\"31\"]}", "{\"dataScandenzaAvviso\":1798675200000}",
             "{\"dataScandenzaAvviso\":{\"anno\":2026}}", "{\"nascondiDataScadenzaAvviso\":\"true\"}" })

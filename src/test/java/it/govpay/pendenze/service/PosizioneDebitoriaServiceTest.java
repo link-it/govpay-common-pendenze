@@ -2481,6 +2481,59 @@ class PosizioneDebitoriaServiceTest {
                 .numeroRisultatiTotali()).isZero();
     }
 
+    private int conteggioScadute(String a2a, boolean scaduta) {
+        return (int) service.cercaPendenzeFiltrate(a2a,
+                new FiltriPendenze(null, null, null, null, null, null, null, null, null, scaduta, null, null),
+                OffsetPageRequest.of(0, 10)).numeroRisultatiTotali();
+    }
+
+    private PosizioneDebitoria posizioneSalvataConScadenze(LocalDate scadenzaOpzione, OffsetDateTime scadenzaPendenza) {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        OpzionePagamento opzione = posizione.getOpzioniPagamento().get(0);
+        opzione.setDataScadenza(scadenzaOpzione);
+        opzione.getPendenze().get(0).setDataScadenza(scadenzaPendenza);
+        return service.crea(DatiPosizioneDebitoria.da(posizione));
+    }
+
+    @Test
+    @DisplayName("il filtro scaduta considera scaduta la pendenza con la sola opzione scaduta")
+    void filtroScadutaConOpzioneScadutaESenzaScadenzaDellaPendenza() {
+        String a2a = codApplicazioneDi(posizioneSalvataConScadenze(LocalDate.now().minusDays(1), null));
+
+        assertThat(conteggioScadute(a2a, true)).isEqualTo(1);
+        assertThat(conteggioScadute(a2a, false)).isZero();
+    }
+
+    @Test
+    @DisplayName("il filtro scaduta considera scaduta la pendenza scaduta anche con l'opzione non scaduta")
+    void filtroScadutaConPendenzaScadutaEOpzioneNonScaduta() {
+        String a2a = codApplicazioneDi(posizioneSalvataConScadenze(LocalDate.now().plusDays(30),
+                LocalDate.now().minusDays(1).atStartOfDay(java.time.ZoneId.of("Europe/Rome")).toOffsetDateTime()));
+
+        assertThat(conteggioScadute(a2a, true)).isEqualTo(1);
+        assertThat(conteggioScadute(a2a, false)).isZero();
+    }
+
+    @Test
+    @DisplayName("il filtro scaduta non considera scaduta la pendenza con opzione e pendenza non scadute, "
+            + "anche se la scadenza dell'opzione e' oggi")
+    void filtroScadutaConScadenzeNonPassate() {
+        String a2a = codApplicazioneDi(posizioneSalvataConScadenze(LocalDate.now(),
+                LocalDate.now().plusDays(30).atStartOfDay(java.time.ZoneId.of("Europe/Rome")).toOffsetDateTime()));
+
+        assertThat(conteggioScadute(a2a, true)).isZero();
+        assertThat(conteggioScadute(a2a, false)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("il filtro scaduta non considera scaduta la pendenza senza alcuna scadenza")
+    void filtroScadutaSenzaScadenze() {
+        String a2a = codApplicazioneDi(posizioneSalvataConScadenze(null, null));
+
+        assertThat(conteggioScadute(a2a, true)).isZero();
+        assertThat(conteggioScadute(a2a, false)).isEqualTo(1);
+    }
+
     private static FiltriPendenze filtroNonPubblicata(boolean nonPubblicata) {
         return new FiltriPendenze(null, null, null, null, null, null, null, null, null, null, null, nonPubblicata);
     }

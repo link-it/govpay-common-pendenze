@@ -2833,6 +2833,19 @@ scadenza; i chiamanti che leggono sia la pendenza sia l'opzione continuano a fun
 ogni sua pendenza, quando valorizzate: prima si confrontava solo la prima disponibile, e una
 pendenza con scadenza lontana dentro un'opzione gia' scaduta veniva accettata.
 
+**Scadenze condivise.** `Scadenze.risolviDataScadenzaEffettiva` e' la prima scadenza, in ordine
+cronologico, tra quella della pendenza e quella della sua opzione; `Scadenze.calcolaDueDate` e'
+il `dueDate` della richiesta di pagamento: `dataValidita`, poi la scadenza effettiva, poi la
+creazione piu' i giorni di validita', infine 31/12/2999. `dataValidita` prevale come nel core,
+anche se successiva alla scadenza effettiva. La data di stampa segue una regola propria (la
+scadenza della pendenza ha la precedenza su quella dell'opzione), distinta dalla scadenza
+effettiva.
+
+**Filtro `scaduta`.** Una pendenza e' scaduta se e' scaduta la pendenza stessa oppure la sua
+opzione di pagamento, la stessa regola dei controlli di pagabilita' di pafornode-api; il
+confronto e' per giorno, scaduta dal giorno dopo la scadenza. La regola e' scritta anche nella
+query, che non puo' chiamare `Scadenze`.
+
 **Non coperto.** La scadenza relativa degli avvisi rateali (`scadenzaAvvisoRelativa`) non e'
 ancora nella funzione: il suo risultato non e' sempre una data.
 
