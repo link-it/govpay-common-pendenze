@@ -154,7 +154,7 @@ generici sulla lunghezza della lista).
 | `dataPagamento` | `LocalDate` | nullable |
 | `dataCaricamento` | `LocalDate` | = data creazione, business-facing |
 | `dataValidita` | `LocalDate` | nullable |
-| `dataScadenzaAvviso` | `LocalDate` | nullable, override di stampa |
+| `dataScadenza` | `LocalDate` | nullable, scadenza della pendenza (colonna `versamenti.data_scadenza`); la data di stampa e' in `proprieta` (§51) |
 | `dataUltimaModificaAca` / `dataUltimaComunicazioneAca` | `OffsetDateTime` | **nuovo, da §5** — marcatura ACA a livello pendenza/avviso |
 | `dataCreazione` / `dataUltimoAggiornamento` | `OffsetDateTime` | M10 |
 | `voci` | `List<VocePendenza>` | |
@@ -1292,7 +1292,7 @@ Il "punto 4" del wrapper v2 (`GET /pendenze/{idA2A}/{idPendenza}` su un'installa
 1. **Conversione V1 sempre attiva, senza flag** — `RppContenutoMapper` convertiva incondizionatamente `ctReceipt`/`ctReceiptV2` (sia `rpt` sia `rt`) nel vecchio formato V1, mentre il legacy lo fa solo dietro un flag spento di default (`GovpayConfig`, confermato altrove in questo documento). Aggiunto `conversioneV1Abilitata` (`govpay.pendenze.v2.conversione-pagopa-v1.enable`, default `false`, govpay-pendenze-api): a flag disattivato, `toRpt`/`toRt` restituiscono `data`/`receipt` nel formato nativo invece di passare per `RichiestaPagamentoV1Mapper`. La separazione dal codice v3 resta intatta: il flag e il convertitore restano entrambi nel wrapper.
 2. **Il formato della RPT si determinava da quello della RT** — `toRpt` usava `RicevutaMapper.mapVersioneATipo` (pensato per la RT) anche per decidere il formato della RPT, sbagliato per le tre versioni "miste" del legacy (`RPTSANP230_RTV2`/`RPTV1_RTV2`/`RPTV2_RTV1`, dove richiesta e ricevuta sono in formati pagoPA diversi — porting di `MessaggiPagoPARptUtils.getMessaggioRPT` vs `MessaggiPagoPARtUtils.getMessaggioRT`). Una RPT SANP_230 con RT V2 veniva letta come `ctReceiptV2`, con `data` nullo e `NullPointerException`. Aggiunto `RppContenutoMapper.mapVersioneATipoRpt` (nuovo, scoped qui — nessun consumatore v3-nativo ne ha bisogno), usato solo da `toRpt`; `toRt` continua a usare `RicevutaMapper.mapVersioneATipo`.
 3. **La conversione V1 perdeva la marca da bollo** — `RichiestaPagamentoV1Mapper` (formato `ctReceiptV2`) omettitva `richiestaMarcaDaBollo`, a differenza del legacy (`MessaggiPagoPAUtils.toDatiSingoloVersamentoV2`). Corretto: hash del documento codificato in base64 (richiesto dal formato XML V1), provincia e tipo bollo riportati quando presenti.
-4. **La ricostruzione della scadenza perdeva il fallback configurabile del legacy** — `RicostruttoreRichiestaPagamento.calcolaDueDate`, in assenza di `dataValidita`/`dataScadenzaAvviso`, saltava direttamente alla sentinella 31/12/2999, mentre il legacy (`CtPaymentPABuilder.calcolaDueDate`) prova prima `dataCreazione + numeroGiorniValiditaPendenza` (se configurato). Corretto senza introdurre una dipendenza dalla configurazione legacy in questa libreria: `ricostruisci`/`calcolaDueDate` accettano ora `numeroGiorniValiditaPendenzaSenzaData` come parametro esplicito, passato dal chiamante (`RppContenutoMapper`, da `govpay.pendenze.v2.giorni-validita-pendenza-senza-data`, non impostata di default).
+4. **La ricostruzione della scadenza perdeva il fallback configurabile del legacy** — `RicostruttoreRichiestaPagamento.calcolaDueDate`, in assenza di `dataValidita`/`dataScadenza`, saltava direttamente alla sentinella 31/12/2999, mentre il legacy (`CtPaymentPABuilder.calcolaDueDate`) prova prima `dataCreazione + numeroGiorniValiditaPendenza` (se configurato). Corretto senza introdurre una dipendenza dalla configurazione legacy in questa libreria: `ricostruisci`/`calcolaDueDate` accettano ora `numeroGiorniValiditaPendenzaSenzaData` come parametro esplicito, passato dal chiamante (`RppContenutoMapper`, da `govpay.pendenze.v2.giorni-validita-pendenza-senza-data`, non impostata di default).
 
 Verificato di nuovo dopo le correzioni: 270/270 in govpay-pendenze-api, 200/200 in questa libreria.
 
@@ -1570,7 +1570,7 @@ status del controller legacy (`PendenzeController.pendenzeIdA2AIdPendenzaPUT`,
 - **Update (`idPendenza` già esistente)**: nessuna logica di update parallela,
   si delega interamente a `PosizioneDebitoriaService#aggiornaPendenza`, che
   tocca SOLO i campi della pendenza stessa (importo, numeroAvviso se non già
-  assegnato, dataValidita, dataScadenzaAvviso, voci). **Deviazione consapevole
+  assegnato, dataValidita, dataScadenza, voci). **Deviazione consapevole
   dal legacy**: `documento`/`soggettoPagatore` dichiarati in una PUT di
   aggiornamento sono ignorati, non applicati e non un errore — il legacy li
   sovrascriverebbe ("ultima scrittura vince", `VersamentiBD.insertVersamento`),
@@ -2798,6 +2798,43 @@ Trovati in revisione indipendente dei fix del §36, non del codice originario.
 
 **Verificato**: 349/349 test in `govpay-pendenze-api` (`mvn clean test` reale, +4
 rispetto al §36); nessuna modifica a `govpay-common-pendenze` in questo punto.
+
+## 51. Scadenza della pendenza e data da stampare sull'avviso (2026-12-19)
+
+**Due dati distinti.** La scadenza della pendenza (`dataScadenza`, oltre la quale non e' piu'
+pagabile) e la data stampata sull'avviso sono cose diverse. Il campo era nato nel modello come
+`dataScadenzaAvviso`, "override di stampa" (§3.4), con la scadenza di pagamento sull'opzione.
+Passando a riusare le tabelle del legacy il campo e' stato mappato su `versamenti.data_scadenza`,
+che nel core e' la scadenza della pendenza: da allora la colonna aveva due letture, e i
+controlli di pagabilita' la leggevano come scadenza mentre il nome diceva "avviso". Il campo e'
+tornato `dataScadenza`, la colonna non cambia. La scadenza dell'opzione resta un limite
+ulteriore, non un'alternativa.
+
+**Data di stampa nelle proprieta'.** Come nel core, il valore registrato per la stampa sta in
+`versamenti.proprieta` (`dataScandenzaAvviso`, con il refuso del core, e
+`nascondiDataScadenzaAvviso`); la libreria non lo scrive, lo scrive il chiamante come il wrapper
+v2. I dati di input della stampa prevalgono su quelli registrati.
+
+**Funzione unica.** `DataAvvisoPagamento.risolviDataAvviso` determina la data per tutti i
+chiamanti, con la stessa precedenza del core (`AvvisoPagamentoUtils.impostaDataScadenza`) piu' la
+scadenza dell'opzione per la v3. `dataValidita` si stampa anche se gia' trascorsa, come nel core.
+E' pura: il chiamante converte le proprie date in giorni con il fuso Europe/Rome e passa i giorni
+di validita' predefiniti. Un JSON delle proprieta' illeggibile vale "dato assente".
+
+**Formati della data nelle proprieta'.** Il core scrive `yyyy-MM-dd'T'HH:mm` in Europe/Rome; il
+wrapper v2 della 3.11.x, con un `ObjectMapper` di default e `JavaTimeModule`, scrive l'array
+`[anno, mese, giorno]` (provato con Jackson 2.23). Il parser legge il giorno scritto, senza
+fuso, perche' una lettura come `Date` sposterebbe il giorno.
+
+**Migrazione.** La scadenza resta sulla pendenza e non si copia nell'opzione, che nasce senza
+scadenza; i chiamanti che leggono sia la pendenza sia l'opzione continuano a funzionare.
+
+**Data di pubblicazione.** Deve essere antecedente sia alla scadenza dell'opzione sia a quella di
+ogni sua pendenza, quando valorizzate: prima si confrontava solo la prima disponibile, e una
+pendenza con scadenza lontana dentro un'opzione gia' scaduta veniva accettata.
+
+**Non coperto.** La scadenza relativa degli avvisi rateali (`scadenzaAvvisoRelativa`) non e'
+ancora nella funzione: il suo risultato non e' sempre una data.
 
 ## Stato dei test
 
