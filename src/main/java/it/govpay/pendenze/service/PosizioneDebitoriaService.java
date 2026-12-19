@@ -1313,8 +1313,7 @@ public class PosizioneDebitoriaService {
      * testabile (vedi Javadoc di classe).
      */
     private OffsetDateTime inizioGiornoCorrente() {
-        OffsetDateTime adesso = OffsetDateTime.now(clock);
-        return adesso.toLocalDate().atStartOfDay().atOffset(adesso.getOffset());
+        return LocalDate.now(clock).atStartOfDay(clock.getZone()).toOffsetDateTime();
     }
 
     /**

@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.OffsetDateTime;
@@ -2493,6 +2494,41 @@ class PosizioneDebitoriaServiceTest {
         opzione.setDataScadenza(scadenzaOpzione);
         opzione.getPendenze().get(0).setDataScadenza(scadenzaPendenza);
         return service.crea(DatiPosizioneDebitoria.da(posizione));
+    }
+
+    /** Il 25/10/2026 alle 12:00 Roma e' a +01:00, ma a mezzanotte l'offset era ancora +02:00. */
+    private void conOrologioNelGiornoDelCambioDellOra(Runnable prova) {
+        Object target = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(service);
+        Clock originale = (Clock) org.springframework.test.util.ReflectionTestUtils.getField(target, "clock");
+        try {
+            org.springframework.test.util.ReflectionTestUtils.setField(target, "clock",
+                    Clock.fixed(java.time.Instant.parse("2026-10-25T11:00:00Z"), ZoneId.of("Europe/Rome")));
+            prova.run();
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(target, "clock", originale);
+        }
+    }
+
+    @Test
+    @DisplayName("il filtro scaduta nel giorno del cambio dell'ora non considera scaduta la scadenza di oggi")
+    void filtroScadutaNelGiornoDelCambioDellOraScadenzaDiOggi() {
+        conOrologioNelGiornoDelCambioDellOra(() -> {
+            String a2a = codApplicazioneDi(posizioneSalvataConScadenze(null,
+                    LocalDate.of(2026, 10, 25).atStartOfDay(ZoneId.of("Europe/Rome")).toOffsetDateTime()));
+            assertThat(conteggioScadute(a2a, true)).isZero();
+            assertThat(conteggioScadute(a2a, false)).isEqualTo(1);
+        });
+    }
+
+    @Test
+    @DisplayName("il filtro scaduta nel giorno del cambio dell'ora considera scaduta la scadenza di ieri")
+    void filtroScadutaNelGiornoDelCambioDellOraScadenzaDiIeri() {
+        conOrologioNelGiornoDelCambioDellOra(() -> {
+            String a2a = codApplicazioneDi(posizioneSalvataConScadenze(null,
+                    LocalDate.of(2026, 10, 24).atStartOfDay(ZoneId.of("Europe/Rome")).toOffsetDateTime()));
+            assertThat(conteggioScadute(a2a, true)).isEqualTo(1);
+            assertThat(conteggioScadute(a2a, false)).isZero();
+        });
     }
 
     @Test
