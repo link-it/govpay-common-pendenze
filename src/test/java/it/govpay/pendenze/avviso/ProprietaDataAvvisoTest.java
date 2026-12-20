@@ -48,6 +48,13 @@ class ProprietaDataAvvisoTest {
                 .nascondiDataScadenzaAvviso()).isFalse();
     }
 
+    @Test
+    @DisplayName("un timestamp in millisecondi si legge come giorno in Europe/Rome")
+    void timestampInMillisecondi() {
+        assertThat(ProprietaDataAvviso.da("{\"dataScandenzaAvviso\":1798675200000}").dataScadenzaAvviso())
+                .isEqualTo(LocalDate.of(2026, 12, 31));
+    }
+
     @ParameterizedTest(name = "[{index}] {0}")
     @NullSource
     @ValueSource(strings = { "", "   ", "non e' json", "{\"dataScandenzaAvviso\":", "[]", "\"testo\"", "42", "{}",
@@ -58,7 +65,7 @@ class ProprietaDataAvvisoTest {
             "{\"dataScandenzaAvviso\":\"2026-12-31/2027-01-01\"}", "{\"dataScandenzaAvviso\":\"2026-12-31 00:00\"}",
             "{\"dataScandenzaAvviso\":\" 2026-12-31 \"}", "{\"dataScandenzaAvviso\":\"2026-13-45\"}",
             "{\"dataScandenzaAvviso\":[2026,13,45]}", "{\"dataScandenzaAvviso\":[2026,12]}",
-            "{\"dataScandenzaAvviso\":[\"2026\",\"12\",\"31\"]}", "{\"dataScandenzaAvviso\":1798675200000}",
+            "{\"dataScandenzaAvviso\":[\"2026\",\"12\",\"31\"]}",
             "{\"dataScandenzaAvviso\":{\"anno\":2026}}", "{\"nascondiDataScadenzaAvviso\":\"true\"}" })
     @DisplayName("JSON assente, malformato o valori non riconoscibili valgono dato assente")
     void datoAssente(String json) {
