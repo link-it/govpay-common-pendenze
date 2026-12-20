@@ -2824,7 +2824,21 @@ di validita' predefiniti. Un JSON delle proprieta' illeggibile vale "dato assent
 **Formati della data nelle proprieta'.** Il core scrive `yyyy-MM-dd'T'HH:mm` in Europe/Rome; il
 wrapper v2 della 3.11.x, con un `ObjectMapper` di default e `JavaTimeModule`, scrive l'array
 `[anno, mese, giorno]` (provato con Jackson 2.23). Il parser legge il giorno scritto, senza
-fuso, perche' una lettura come `Date` sposterebbe il giorno.
+fuso, perche' una lettura come `Date` sposterebbe il giorno. Il parser (`ProprietaDataAvviso.da`)
+e' pubblico: chi deve leggere i due dati dalle proprieta' fuori dalla funzione unica, come il
+wrapper v2 per esporli nel proprio contratto, usa questo e non un deserializzatore proprio, che
+ammetterebbe meno formati (un `LocalDate` di Jackson rifiuta gli offset e i giorni inesistenti)
+e farebbe divergere la data letta da quella stampata.
+
+**Quale data in quale risposta.** Solo il PDF dell'avviso usa la data di stampa; ogni risposta che
+descrive la pendenza riporta la sua scadenza, come nel core.
+
+| Risposta | Data utilizzata |
+|---|---|
+| PDF dell'avviso | data di stampa (funzione unica) |
+| JSON dell'avviso v2 | scadenza della pendenza |
+| JSON della PUT v2 | scadenza della pendenza |
+| Dettaglio pendenza | scadenza della pendenza |
 
 **Migrazione.** La scadenza resta sulla pendenza e non si copia nell'opzione, che nasce senza
 scadenza; i chiamanti che leggono sia la pendenza sia l'opzione continuano a funzionare.
