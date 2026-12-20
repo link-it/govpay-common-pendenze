@@ -21,9 +21,9 @@ import tools.jackson.databind.json.JsonMapper;
  * {@code yyyy-MM-dd'T'HH:mm} — oppure l'array {@code [anno, mese, giorno]}. Ogni altro testo
  * vale dato assente.</p>
  */
-record ProprietaDataAvviso(Boolean nascondiDataScadenzaAvviso, LocalDate dataScadenzaAvviso) {
+public record ProprietaDataAvviso(Boolean nascondiDataScadenzaAvviso, LocalDate dataScadenzaAvviso) {
 
-    static final ProprietaDataAvviso ASSENTI = new ProprietaDataAvviso(null, null);
+    public static final ProprietaDataAvviso ASSENTI = new ProprietaDataAvviso(null, null);
 
     private static final String CAMPO_NASCONDI = "nascondiDataScadenzaAvviso";
     private static final String CAMPO_DATA = "dataScandenzaAvviso";
@@ -31,7 +31,7 @@ record ProprietaDataAvviso(Boolean nascondiDataScadenzaAvviso, LocalDate dataSca
             + "(?:T(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d{1,9})?)?(?:Z|[+-]\\d{2}(?::?[0-5]\\d)?)?)?$");
     private static final ObjectMapper OBJECT_MAPPER = JsonMapper.builder().build();
 
-    static ProprietaDataAvviso da(String proprietaJson) {
+    public static ProprietaDataAvviso da(String proprietaJson) {
         if (proprietaJson == null || proprietaJson.isBlank()) {
             return ASSENTI;
         }
