@@ -81,7 +81,7 @@ public interface PendenzaRepository extends JpaRepository<Pendenza, Long>, JpaSp
      * stesso non le esclude mai dalla ricerca (fedelta' richiesta per il wrapper v2, vedi
      * memoria {@code feedback_wrapper_v2_fedelta_legacy}).</p>
      */
-    String FILTRI_RICERCA_PENDENZE = "from Pendenza p where p.idApplicazione = :idApplicazione "
+    String FILTRI_RICERCA_PENDENZE = "from Pendenza p left join p.opzionePagamento ope where p.idApplicazione = :idApplicazione "
             + "and (:idDominio is null or p.idDominio = :idDominio) "
             + "and (:idDebitore is null or exists (select 1 from OpzionePagamento o where o.id = p.opzionePagamento.id "
             + "     and upper(o.pdDebitore.debitore.identificativo) = upper(:idDebitore))) "
