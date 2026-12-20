@@ -2823,7 +2823,10 @@ di validita' predefiniti. Un JSON delle proprieta' illeggibile vale "dato assent
 
 **Formati della data nelle proprieta'.** Il core scrive `yyyy-MM-dd'T'HH:mm` in Europe/Rome; il
 wrapper v2 della 3.11.x, con un `ObjectMapper` di default e `JavaTimeModule`, scrive l'array
-`[anno, mese, giorno]` (provato con Jackson 2.23). Il parser legge il giorno scritto, senza
+`[anno, mese, giorno]` (provato con Jackson 2.23). Il campo del core e' un `java.util.Date`, che
+Jackson scrive come timestamp in millisecondi se la serializzazione e' quella predefinita: la
+console 3.10.x leggeva anche questo formato, e il parser lo legge come giorno in Europe/Rome.
+Per i formati testuali e per l'array il parser legge il giorno scritto, senza
 fuso, perche' una lettura come `Date` sposterebbe il giorno. Il parser (`ProprietaDataAvviso.da`)
 e' pubblico: chi deve leggere i due dati dalle proprieta' fuori dalla funzione unica, come il
 wrapper v2 per esporli nel proprio contratto, usa questo e non un deserializzatore proprio, che
