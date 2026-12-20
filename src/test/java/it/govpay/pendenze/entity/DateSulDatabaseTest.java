@@ -61,7 +61,7 @@ class DateSulDatabaseTest {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = { "2027-01-15", "2027-07-15", "2027-03-28", "2027-10-31" })
-    @DisplayName("dataValidita e dataScadenzaAvviso conservano il giorno richiesto")
+    @DisplayName("dataValidita e dataScadenza conservano il giorno richiesto")
     void conservanoIlGiorno(LocalDate giorno) {
         OffsetDateTime inizioGiorno = giorno.atStartOfDay(clock.getZone()).toOffsetDateTime();
 
@@ -72,7 +72,7 @@ class DateSulDatabaseTest {
         pdDebitore.addOpzionePagamento(opzione);
         Pendenza pendenza = pendenza(posizione.getIdDominio(), "10000000001", "300000000000000001");
         pendenza.setDataValidita(inizioGiorno);
-        pendenza.setDataScadenzaAvviso(inizioGiorno);
+        pendenza.setDataScadenza(inizioGiorno);
         opzione.addPendenza(pendenza);
         em.persistAndFlush(posizione);
         em.clear();
@@ -85,7 +85,7 @@ class DateSulDatabaseTest {
         }
 
         Pendenza riletta = em.find(Pendenza.class, pendenza.getId());
-        for (OffsetDateTime data : new OffsetDateTime[] { riletta.getDataValidita(), riletta.getDataScadenzaAvviso() }) {
+        for (OffsetDateTime data : new OffsetDateTime[] { riletta.getDataValidita(), riletta.getDataScadenza() }) {
             assertThat(data.toInstant()).isEqualTo(inizioGiorno.toInstant());
             assertThat(data.atZoneSameInstant(FUSO_ITALIANO).toLocalDate()).isEqualTo(giorno);
         }

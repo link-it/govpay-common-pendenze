@@ -1,6 +1,5 @@
 package it.govpay.pendenze.ricevuta.pagopa;
 
-import java.time.LocalDate;
 import java.util.List;
 
 import it.gov.pagopa.pagopa_api.pa.pafornode.CtPaymentPA;
@@ -14,6 +13,7 @@ import it.gov.pagopa.pagopa_api.pa.pafornode.CtTransferPAV2;
 import it.gov.pagopa.pagopa_api.pa.pafornode.PaSendRTReq;
 import it.gov.pagopa.pagopa_api.pa.pafornode.PaSendRTV2Request;
 import it.govpay.pendenze.entity.Pendenza;
+import it.govpay.pendenze.scadenza.Scadenze;
 import it.govpay.pendenze.entity.VocePendenza;
 
 /**
@@ -43,11 +43,6 @@ import it.govpay.pendenze.entity.VocePendenza;
  */
 public final class RicostruttoreRichiestaPagamento {
 
-    /** Sentinella "nessuna scadenza nota" — stesso valore letterale del fallback ultimo di
-     *  {@code CtPaymentPABuilder.calcolaDueDate} nel monolite ({@code new Date(32503590000000L)}),
-     *  usata solo quando {@code numeroGiorniValiditaPendenzaSenzaData} e' anch'esso assente. */
-    private static final LocalDate NESSUNA_SCADENZA_NOTA = LocalDate.of(2999, 12, 31);
-
     private RicostruttoreRichiestaPagamento() {
     }
 
@@ -55,9 +50,9 @@ public final class RicostruttoreRichiestaPagamento {
      * Formato {@code ctReceipt} (SANP_240/RPTV1_RTV2).
      *
      * @param paSendRTReq la RT gia' deserializzata ({@link JaxbUtils#toPaSendRTReqRT})
-     * @param pendenza    la pendenza associata, per la scadenza (vedi {@link #calcolaDueDate})
+     * @param pendenza    la pendenza associata, per la scadenza (vedi {@link Scadenze#calcolaDueDate(Pendenza, Integer)})
      * @param numeroGiorniValiditaPendenzaSenzaData fallback intermedio per la scadenza, da
-     *        passare esplicitamente (vedi {@link #calcolaDueDate}): questa libreria non legge
+     *        passare esplicitamente (vedi {@link Scadenze#calcolaDueDate(Pendenza, Integer)}): questa libreria non legge
      *        configurazione propria, e' il chiamante (il wrapper) a decidere se e quanto vale
      *        — corrispondente del legacy
      *        {@code it.govpay.modello3.sanp24.giorniValiditaDaAssegnarePendenzaSenzaDataValidita}
@@ -74,7 +69,7 @@ public final class RicostruttoreRichiestaPagamento {
         ctPaymentPA.setCreditorReferenceId(receipt.getCreditorReferenceId());
         ctPaymentPA.setDebtor(receipt.getDebtor());
         ctPaymentPA.setDescription(receipt.getDescription());
-        ctPaymentPA.setDueDate(calcolaDueDate(pendenza, numeroGiorniValiditaPendenzaSenzaData));
+        ctPaymentPA.setDueDate(Scadenze.calcolaDueDate(pendenza, numeroGiorniValiditaPendenzaSenzaData));
         ctPaymentPA.setLastPayment(null);
         ctPaymentPA.setMetadata(receipt.getMetadata());
         ctPaymentPA.setOfficeName(receipt.getOfficeName());
@@ -108,7 +103,7 @@ public final class RicostruttoreRichiestaPagamento {
         ctPaymentPA.setCreditorReferenceId(receipt.getCreditorReferenceId());
         ctPaymentPA.setDebtor(receipt.getDebtor());
         ctPaymentPA.setDescription(receipt.getDescription());
-        ctPaymentPA.setDueDate(calcolaDueDate(pendenza, numeroGiorniValiditaPendenzaSenzaData));
+        ctPaymentPA.setDueDate(Scadenze.calcolaDueDate(pendenza, numeroGiorniValiditaPendenzaSenzaData));
         ctPaymentPA.setLastPayment(null);
         ctPaymentPA.setMetadata(receipt.getMetadata());
         ctPaymentPA.setOfficeName(receipt.getOfficeName());
@@ -162,27 +157,5 @@ public final class RicostruttoreRichiestaPagamento {
         }
 
         return ctTransferPAV2;
-    }
-
-    /**
-     * Stessa catena di fallback di {@code CtPaymentPABuilder.calcolaDueDate} nel monolite:
-     * {@code dataValidita} → {@code dataScadenzaAvviso} → {@code dataCreazione +}
-     * {@code numeroGiorniValiditaPendenzaSenzaData} (se fornito dal chiamante) →
-     * {@link #NESSUNA_SCADENZA_NOTA}. Il livello intermedio e' passato esplicitamente invece
-     * di essere letto da una configurazione propria: questa libreria non ha un proprio
-     * sistema di configurazione (M4), e il valore e' comunque gia' noto al chiamante (il
-     * wrapper v2, che legge la configurazione legacy).
-     */
-    private static LocalDate calcolaDueDate(Pendenza pendenza, Integer numeroGiorniValiditaPendenzaSenzaData) {
-        if (pendenza.getDataValidita() != null) {
-            return pendenza.getDataValidita().toLocalDate();
-        }
-        if (pendenza.getDataScadenzaAvviso() != null) {
-            return pendenza.getDataScadenzaAvviso().toLocalDate();
-        }
-        if (numeroGiorniValiditaPendenzaSenzaData != null) {
-            return pendenza.getDataCreazione().toLocalDate().plusDays(numeroGiorniValiditaPendenzaSenzaData);
-        }
-        return NESSUNA_SCADENZA_NOTA;
     }
 }

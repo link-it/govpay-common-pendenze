@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.OffsetDateTime;
@@ -1567,8 +1568,8 @@ class PosizioneDebitoriaServiceTest {
         opzioneConPendenza(posizione.getOpzioniPagamento().get(0), "2");
         posizione.setDataPubblicazione(LocalDate.now().plusDays(3));
         List<Pendenza> rate = posizione.getOpzioniPagamento().get(0).getPendenze();
-        rate.get(0).setDataScadenzaAvviso(OffsetDateTime.now().plusDays(3));
-        rate.get(1).setDataScadenzaAvviso(OffsetDateTime.now().plusDays(60));
+        rate.get(0).setDataScadenza(OffsetDateTime.now().plusDays(3));
+        rate.get(1).setDataScadenza(OffsetDateTime.now().plusDays(60));
 
         assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(posizione)))
                 .isInstanceOf(ValidazioneNonSuperataException.class)
@@ -1589,6 +1590,50 @@ class PosizioneDebitoriaServiceTest {
         conScadenzaOpzione.getOpzioniPagamento().get(0).setDataScadenza(LocalDate.now().plusDays(3));
         assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(conScadenzaOpzione)))
                 .isInstanceOf(ValidazioneNonSuperataException.class);
+    }
+
+    @Test
+    @DisplayName("la data di pubblicazione e' controllata anche contro la scadenza dell'opzione quando la pendenza ha una scadenza propria piu' lontana")
+    void scadenzaDellOpzioneVincolaAncheConScadenzaDellaPendenza() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        posizione.setDataPubblicazione(LocalDate.now().plusDays(3));
+        OpzionePagamento opzione = posizione.getOpzioniPagamento().get(0);
+        opzione.setDataScadenza(LocalDate.now().plusDays(2));
+        opzione.getPendenze().get(0).setDataScadenza(OffsetDateTime.now().plusDays(30));
+
+        assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(posizione)))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .hasMessageContaining("dell'opzione di pagamento")
+                .satisfies(caso(CasoRifiuto.DATA_PUBBLICAZIONE_NON_ANTECEDENTE_SCADENZA));
+    }
+
+    @Test
+    @DisplayName("la scadenza della pendenza vincola la data di pubblicazione anche con una scadenza dell'opzione piu' lontana")
+    void scadenzaDellaPendenzaVincolaAncheConScadenzaDellOpzione() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        posizione.setDataPubblicazione(LocalDate.now().plusDays(3));
+        OpzionePagamento opzione = posizione.getOpzioniPagamento().get(0);
+        opzione.setDataScadenza(LocalDate.now().plusDays(30));
+        opzione.getPendenze().get(0).setDataScadenza(OffsetDateTime.now().plusDays(2));
+
+        assertThatThrownBy(() -> service.crea(DatiPosizioneDebitoria.da(posizione)))
+                .isInstanceOf(ValidazioneNonSuperataException.class)
+                .hasMessageContaining("della pendenza")
+                .satisfies(caso(CasoRifiuto.DATA_PUBBLICAZIONE_NON_ANTECEDENTE_SCADENZA));
+    }
+
+    @Test
+    @DisplayName("la data di pubblicazione antecedente a entrambe le scadenze e' accettata")
+    void pubblicazioneAntecedenteAEntrambeLeScadenzeEAccettata() {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        posizione.setDataPubblicazione(LocalDate.now().plusDays(3));
+        OpzionePagamento opzione = posizione.getOpzioniPagamento().get(0);
+        opzione.setDataScadenza(LocalDate.now().plusDays(20));
+        opzione.getPendenze().get(0).setDataScadenza(OffsetDateTime.now().plusDays(30));
+
+        PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
+
+        assertThat(salvata.getDataPubblicazione()).isNotNull();
     }
 
     @Test
@@ -1661,7 +1706,7 @@ class PosizioneDebitoriaServiceTest {
         PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
         posizione.setDataPubblicazione(oggi.plusDays(5));
         posizione.getOpzioniPagamento().get(0).getPendenze().get(0)
-                .setDataScadenzaAvviso(oggi.plusDays(6).atStartOfDay().atOffset(java.time.ZoneOffset.UTC));
+                .setDataScadenza(oggi.plusDays(6).atStartOfDay().atOffset(java.time.ZoneOffset.UTC));
         PosizioneDebitoria salvata = service.crea(DatiPosizioneDebitoria.da(posizione));
         Pendenza pendenza = salvata.getOpzioniPagamento().get(0).getPendenze().get(0);
         AggiornamentoPendenza base = AggiornamentoPendenza.da(pendenza);
@@ -1700,7 +1745,7 @@ class PosizioneDebitoriaServiceTest {
         AggiornamentoPendenza base = AggiornamentoPendenza.da(letta);
         service.aggiornaPendenza(a2a, pendenza.getIdPendenza(), new AggiornamentoPendenza(base.idPendenza(),
                 base.idTipoPendenza(), base.idTipoVersamento(), base.codificaIuvTipoPendenza(), base.importo(),
-                base.numeroAvviso(), base.dataValidita(), base.dataScadenzaAvviso(), base.voci(), "01 VEFSSSAyMDI2"));
+                base.numeroAvviso(), base.dataValidita(), base.dataScadenza(), base.voci(), "01 VEFSSSAyMDI2"));
         em.flush();
         em.clear();
 
@@ -2435,6 +2480,94 @@ class PosizioneDebitoriaServiceTest {
                 .numeroRisultatiTotali()).isEqualTo(1);
         assertThat(service.cercaPendenzeFiltrate(a2a, filtroNonPubblicata(false), OffsetPageRequest.of(0, 10))
                 .numeroRisultatiTotali()).isZero();
+    }
+
+    private int conteggioScadute(String a2a, boolean scaduta) {
+        return (int) service.cercaPendenzeFiltrate(a2a,
+                new FiltriPendenze(null, null, null, null, null, null, null, null, null, scaduta, null, null),
+                OffsetPageRequest.of(0, 10)).numeroRisultatiTotali();
+    }
+
+    private PosizioneDebitoria posizioneSalvataConScadenze(LocalDate scadenzaOpzione, OffsetDateTime scadenzaPendenza) {
+        PosizioneDebitoria posizione = posizioneConUnaOpzione(TipologiaOpzionePagamento.SOLUZIONE_UNICA);
+        OpzionePagamento opzione = posizione.getOpzioniPagamento().get(0);
+        opzione.setDataScadenza(scadenzaOpzione);
+        opzione.getPendenze().get(0).setDataScadenza(scadenzaPendenza);
+        return service.crea(DatiPosizioneDebitoria.da(posizione));
+    }
+
+    /** Il 25/10/2026 alle 12:00 Roma e' a +01:00, ma a mezzanotte l'offset era ancora +02:00. */
+    private void conOrologioNelGiornoDelCambioDellOra(Runnable prova) {
+        Object target = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(service);
+        Clock originale = (Clock) org.springframework.test.util.ReflectionTestUtils.getField(target, "clock");
+        try {
+            org.springframework.test.util.ReflectionTestUtils.setField(target, "clock",
+                    Clock.fixed(java.time.Instant.parse("2026-10-25T11:00:00Z"), ZoneId.of("Europe/Rome")));
+            prova.run();
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(target, "clock", originale);
+        }
+    }
+
+    @Test
+    @DisplayName("il filtro scaduta nel giorno del cambio dell'ora non considera scaduta la scadenza di oggi")
+    void filtroScadutaNelGiornoDelCambioDellOraScadenzaDiOggi() {
+        conOrologioNelGiornoDelCambioDellOra(() -> {
+            String a2a = codApplicazioneDi(posizioneSalvataConScadenze(null,
+                    LocalDate.of(2026, 10, 25).atStartOfDay(ZoneId.of("Europe/Rome")).toOffsetDateTime()));
+            assertThat(conteggioScadute(a2a, true)).isZero();
+            assertThat(conteggioScadute(a2a, false)).isEqualTo(1);
+        });
+    }
+
+    @Test
+    @DisplayName("il filtro scaduta nel giorno del cambio dell'ora considera scaduta la scadenza di ieri")
+    void filtroScadutaNelGiornoDelCambioDellOraScadenzaDiIeri() {
+        conOrologioNelGiornoDelCambioDellOra(() -> {
+            String a2a = codApplicazioneDi(posizioneSalvataConScadenze(null,
+                    LocalDate.of(2026, 10, 24).atStartOfDay(ZoneId.of("Europe/Rome")).toOffsetDateTime()));
+            assertThat(conteggioScadute(a2a, true)).isEqualTo(1);
+            assertThat(conteggioScadute(a2a, false)).isZero();
+        });
+    }
+
+    @Test
+    @DisplayName("il filtro scaduta considera scaduta la pendenza con la sola opzione scaduta")
+    void filtroScadutaConOpzioneScadutaESenzaScadenzaDellaPendenza() {
+        String a2a = codApplicazioneDi(posizioneSalvataConScadenze(LocalDate.now().minusDays(1), null));
+
+        assertThat(conteggioScadute(a2a, true)).isEqualTo(1);
+        assertThat(conteggioScadute(a2a, false)).isZero();
+    }
+
+    @Test
+    @DisplayName("il filtro scaduta considera scaduta la pendenza scaduta anche con l'opzione non scaduta")
+    void filtroScadutaConPendenzaScadutaEOpzioneNonScaduta() {
+        String a2a = codApplicazioneDi(posizioneSalvataConScadenze(LocalDate.now().plusDays(30),
+                LocalDate.now().minusDays(1).atStartOfDay(java.time.ZoneId.of("Europe/Rome")).toOffsetDateTime()));
+
+        assertThat(conteggioScadute(a2a, true)).isEqualTo(1);
+        assertThat(conteggioScadute(a2a, false)).isZero();
+    }
+
+    @Test
+    @DisplayName("il filtro scaduta non considera scaduta la pendenza con opzione e pendenza non scadute, "
+            + "anche se la scadenza dell'opzione e' oggi")
+    void filtroScadutaConScadenzeNonPassate() {
+        String a2a = codApplicazioneDi(posizioneSalvataConScadenze(LocalDate.now(),
+                LocalDate.now().plusDays(30).atStartOfDay(java.time.ZoneId.of("Europe/Rome")).toOffsetDateTime()));
+
+        assertThat(conteggioScadute(a2a, true)).isZero();
+        assertThat(conteggioScadute(a2a, false)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("il filtro scaduta non considera scaduta la pendenza senza alcuna scadenza")
+    void filtroScadutaSenzaScadenze() {
+        String a2a = codApplicazioneDi(posizioneSalvataConScadenze(null, null));
+
+        assertThat(conteggioScadute(a2a, true)).isZero();
+        assertThat(conteggioScadute(a2a, false)).isEqualTo(1);
     }
 
     private static FiltriPendenze filtroNonPubblicata(boolean nonPubblicata) {

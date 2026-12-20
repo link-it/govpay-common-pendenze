@@ -31,7 +31,8 @@ import it.govpay.pendenze.model.StatoPendenza;
  * @param scaduta                     {@code null} nessun filtro sulla scadenza; altrimenti
  *                                     {@code true}/{@code false} per le pendenze
  *                                     {@code NON_ESEGUITO} scadute/non scadute (soglia: il
- *                                     giorno DOPO {@code dataScadenzaAvviso})
+ *                                     giorno DOPO la {@code dataScadenza} della pendenza o
+ *                                     della sua opzione di pagamento)
  * @param nonPubblicata               {@code null} nessun filtro; {@code true} solo le pendenze di una
  *                                    posizione con data di pubblicazione futura, {@code false} tutte le
  *                                    altre

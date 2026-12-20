@@ -1313,8 +1313,7 @@ public class PosizioneDebitoriaService {
      * testabile (vedi Javadoc di classe).
      */
     private OffsetDateTime inizioGiornoCorrente() {
-        OffsetDateTime adesso = OffsetDateTime.now(clock);
-        return adesso.toLocalDate().atStartOfDay().atOffset(adesso.getOffset());
+        return LocalDate.now(clock).atStartOfDay(clock.getZone()).toOffsetDateTime();
     }
 
     /**
@@ -2116,7 +2115,7 @@ public class PosizioneDebitoriaService {
         pendenza.setCodificaIuvTipoPendenza(comando.codificaIuvTipoPendenza());
         pendenza.setImporto(comando.importo());
         pendenza.setDataValidita(comando.dataValidita());
-        pendenza.setDataScadenzaAvviso(comando.dataScadenzaAvviso());
+        pendenza.setDataScadenza(comando.dataScadenza());
         pendenza.setCausaleVersamento(comando.causale());
         if (pendenza.getNumeroAvviso() == null) {
             pendenza.setNumeroAvviso(comando.numeroAvviso());
@@ -2308,10 +2307,9 @@ public class PosizioneDebitoriaService {
     }
 
     /**
-     * La data di pubblicazione deve essere antecedente alla scadenza di ogni pendenza della
-     * posizione (la scadenza dell'avviso o, se assente, quella dell'opzione): una pendenza con
-     * scadenza uguale o anteriore non sarebbe mai pagabile. Le pendenze senza scadenza non
-     * vincolano.
+     * La data di pubblicazione deve essere antecedente sia alla scadenza di ogni opzione di
+     * pagamento sia a quella di ogni sua pendenza, quando valorizzate: con una scadenza uguale o
+     * anteriore l'opzione, o la pendenza, non sarebbe mai pagabile.
      */
     private void validaScadenzeRispettoAllaPubblicazione(PosizioneDebitoria posizione) {
         LocalDate pubblicazione = posizione.getDataPubblicazione();
@@ -2319,10 +2317,19 @@ public class PosizioneDebitoriaService {
             return;
         }
         for (OpzionePagamento opzione : posizione.getOpzioniPagamento()) {
+            LocalDate scadenzaOpzione = opzione.getDataScadenza();
+            if (scadenzaOpzione != null && !pubblicazione.isBefore(scadenzaOpzione)) {
+                throw new ValidazioneNonSuperataException("'dataPubblicazione' [" + pubblicazione
+                        + "] deve essere antecedente alla scadenza [" + scadenzaOpzione
+                        + "] dell'opzione di pagamento [" + opzione.getTipologia() + "]",
+                        CasoRifiuto.DATA_PUBBLICAZIONE_NON_ANTECEDENTE_SCADENZA);
+            }
             for (Pendenza pendenza : opzione.getPendenze()) {
-                LocalDate scadenza = pendenza.getDataScadenzaAvviso() != null
-                        ? pendenza.getDataScadenzaAvviso().toLocalDate() : opzione.getDataScadenza();
-                if (scadenza != null && !pubblicazione.isBefore(scadenza)) {
+                if (pendenza.getDataScadenza() == null) {
+                    continue;
+                }
+                LocalDate scadenza = pendenza.getDataScadenza().toLocalDate();
+                if (!pubblicazione.isBefore(scadenza)) {
                     throw new ValidazioneNonSuperataException("'dataPubblicazione' [" + pubblicazione
                             + "] deve essere antecedente alla scadenza [" + scadenza + "] della pendenza ["
                             + pendenza.getIdPendenza() + "]",
