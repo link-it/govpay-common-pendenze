@@ -69,6 +69,7 @@ import it.govpay.pendenze.identificativo.IdentificatorePosizioneDebitoria;
 import it.govpay.pendenze.model.StatoOpzionePagamento;
 import it.govpay.pendenze.model.StatoPendenza;
 import it.govpay.pendenze.model.TipologiaOpzionePagamento;
+import it.govpay.pendenze.scadenza.OrdinamentoScadenza;
 import it.govpay.pendenze.repository.OpzionePagamentoRepository;
 import it.govpay.pendenze.repository.PendenzaRepository;
 import it.govpay.pendenze.repository.PosizioneDebitoriaRepository;
@@ -1282,7 +1283,9 @@ public class PosizioneDebitoriaService {
                 filtri.idDebitore(), filtri.direzione(), filtri.divisione(), filtri.dataDa(), filtri.dataA(),
                 filtri.statoVersamento(), filtri.statoVersamentoAlternativo(), filtri.statoPagamento(),
                 filtri.scaduta(), inizioGiornoCorrente(), filtri.escludiSpontaneiNonEseguiti(),
-                filtri.nonPubblicata(), LocalDate.now(clock), pageable);
+                filtri.nonPubblicata(), LocalDate.now(clock),
+                OffsetPageRequest.of(pageable.getOffset(), pageable.getPageSize(),
+                        OrdinamentoScadenza.espandi(pageable.getSort())));
         return paginaDa(pagina, pageable);
     }
 
@@ -1296,7 +1299,7 @@ public class PosizioneDebitoriaService {
             return new PaginaSenzaConteggio<>(List.of(), false);
         }
         Pageable pageablePiuUno = OffsetPageRequest.of(pageable.getOffset(), pageable.getPageSize() + 1,
-                pageable.getSort());
+                OrdinamentoScadenza.espandi(pageable.getSort()));
         List<Pendenza> grezzi = pendenzaRepository.cercaFiltrateSenzaConteggio(idApplicazioneOpt.get(),
                 filtri.idDominio(), filtri.idDebitore(), filtri.direzione(), filtri.divisione(), filtri.dataDa(),
                 filtri.dataA(), filtri.statoVersamento(), filtri.statoVersamentoAlternativo(),
