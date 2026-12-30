@@ -8,6 +8,7 @@ import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -15,8 +16,13 @@ import it.govpay.pendenze.entity.PosizioneDebitoria;
 
 /**
  * Repository Spring Data per {@link PosizioneDebitoria}.
+ *
+ * <p>Estende {@link JpaSpecificationExecutor} per le ricerche libere dei back-office (es.
+ * govpay-console-api), come {@link PendenzaRepository}: filtri, visibilita' per operatore e
+ * paginazione restano nel chiamante (issue #52).</p>
  */
-public interface PosizioneDebitoriaRepository extends JpaRepository<PosizioneDebitoria, Long> {
+public interface PosizioneDebitoriaRepository extends JpaRepository<PosizioneDebitoria, Long>,
+        JpaSpecificationExecutor<PosizioneDebitoria> {
 
     /** {@code from}+{@code where} condivisi dalle ricerche per debitore: solo debitori attivi (non rimossi). */
     String DA_DEBITORE_ATTIVO = "from PosizioneDebitoria p join p.pdDebitori d "

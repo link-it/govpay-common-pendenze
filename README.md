@@ -215,7 +215,7 @@ Le eccezioni che implementano `ConCasoRifiuto` (`ValidazioneNonSuperataException
 ### Ricerca e paginazione
 
 - `FiltriPendenze`, `FiltriRpt`: filtri di ricerca, un campo `null` disattiva il filtro.
-- `PendenzaRepository` estende anche `JpaSpecificationExecutor<Pendenza>`: i back-office (es. govpay-console-api) costruiscono le proprie ricerche libere con le `Specification`, compresi filtri, visibilità per operatore e paginazione, senza aggiungerli alla libreria.
+- `PendenzaRepository` e `PosizioneDebitoriaRepository` estendono anche `JpaSpecificationExecutor`: i back-office (es. govpay-console-api) costruiscono le proprie ricerche libere con le `Specification`, compresi filtri, visibilità per operatore e paginazione, senza aggiungerli alla libreria.
 - `CriteriOrdinamento`: legge il parametro `sort` (`campo:asc,campo:desc`) con una mappa esplicita dei campi ordinabili.
 - `OffsetPageRequest` e `PaginaRisultati`: paginazione `offset`/`limit` con offset arbitrario.
 - `PaginaSenzaConteggio` e `CursorCodec`: pagine senza `COUNT(*)` e paginazione a cursore (base64 URL-safe di `<timestamp>|<id>`, non firmato).
